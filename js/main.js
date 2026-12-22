@@ -29,7 +29,7 @@ const sunView = { value: new THREE.Vector3() };
 const sunUniforms = { uTime: { value: 0 }, uBoost: { value: 1 } };
 // הצבע והעוצמה של האטמוספירה של כל כוכב לכת (לכוכב חמה ולפלוטו כמעט אין אטמוספירה – ולכן אין להם)
 const ATMOSPHERES = {
-  venus: ['#f3e2b2', 0.6], earth: ['#9ccaff', 0.55], mars: ['#e2a47e', 0.28], jupiter: ['#d9e6ff', 0.3],
+  venus: ['#f3e2b2', 0.6], earth: ['#9ccaff', 0.3], mars: ['#e2a47e', 0.28], jupiter: ['#d9e6ff', 0.3],
   saturn: ['#eedcb0', 0.28], uranus: ['#c4f0f2', 0.45], neptune: ['#86a2ff', 0.5],
 };
 // בהירות ומהירות זרימת הפסים לכל כוכב לכת
