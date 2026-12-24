@@ -5,6 +5,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { LANG, LOCALE, tt } from './i18n.js';
 // Russian plurals: 1 день, 2 дня, 5 дней
 const ruPlural = (n, one, few, many) => (n % 10 === 1 && n % 100 !== 11 ? one : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? few : many);
@@ -28,9 +29,16 @@ const sunView = { value: new THREE.Vector3() };
 // הזמן של האנימציה על פני השמש, וכמה להבהיר אותה כשיש זוהר (bloom)
 const sunUniforms = { uTime: { value: 0 }, uBoost: { value: 1 } };
 // הצבע והעוצמה של האטמוספירה של כל כוכב לכת (לכוכב חמה ולפלוטו כמעט אין אטמוספירה – ולכן אין להם)
+// air ו־haze: כמה אור אדום, ירוק וכחול מפזרים הגז והאבק באוויר; loss: כמה מכל צבע הולך לאיבוד בדרך;
+// h: כמה מהר האוויר נעשה דליל, ברדיוסים של הכוכב (עבה בערך פי חמישה מהמציאות, כדי שיראו אותו)
 const ATMOSPHERES = {
-  venus: ['#f0d9a0', 0.25], earth: ['#9ccaff', 0.3], mars: ['#e2a47e', 0.28], jupiter: ['#d9e6ff', 0.3],
-  saturn: ['#eedcb0', 0.28], uranus: ['#a9dfe4', 0.2], neptune: ['#86a2ff', 0.5],
+  venus: { air: [0.03, 0.03, 0.03], haze: [0.3, 0.24, 0.13], loss: [0.33, 0.33, 0.34], h: 0.0065, sun: 5 },
+  earth: { air: [0.046, 0.108, 0.265], haze: [0.012, 0.012, 0.012], loss: [0.075, 0.15, 0.28], h: 0.0062, sun: 10 },
+  mars: { air: [0.006, 0.006, 0.006], haze: [0.15, 0.08, 0.042], loss: [0.17, 0.18, 0.2], h: 0.008, sun: 5 },
+  jupiter: { air: [0.02, 0.026, 0.036], haze: [0.03, 0.027, 0.022], loss: [0.06, 0.065, 0.075], h: 0.0036, sun: 6 },
+  saturn: { air: [0.02, 0.022, 0.022], haze: [0.06, 0.048, 0.027], loss: [0.09, 0.09, 0.095], h: 0.005, sun: 6 },
+  uranus: { air: [0.015, 0.06, 0.075], haze: [0.01, 0.03, 0.032], loss: [0.14, 0.1, 0.11], h: 0.005, sun: 7 },
+  neptune: { air: [0.015, 0.065, 0.17], haze: [0.005, 0.012, 0.022], loss: [0.24, 0.14, 0.19], h: 0.0055, sun: 8 },
 };
 // בהירות ומהירות זרימת הפסים לכל כוכב לכת
 const LOOK_K = { mercury: 0.8, venus: 0.7, earth: 1.05, mars: 0.85, jupiter: 0.6, saturn: 0.72, uranus: 0.6, neptune: 1.2, pluto: 0.75 };
@@ -44,6 +52,26 @@ const SPOTS = {
   mars: spotU(0.127, 0.604, 0.02, 0.035, '#7fe0ff'), // הר הגעש אולימפוס
   pluto: spotU(0.505, 0.61, 0.055, 0.12, '#ff8cc6'), // הלב
 };
+// מה מיוחד בכל ירח, במקומות האמיתיים (קו אורך, קו רוחב). איו: הרי הגעש טוושטר, פרומתאוס, פלה, מרדוק, מסובי ולוקי;
+// אנקלדוס: הסדקים בקוטב הדרומי; טיטאן: האוויר הכתום והסמיך
+const MOON_FX = {
+  io: (mesh, R) => mesh.add(
+    fountain(R, -123, 62, { height: 0.21, spread: 0.85, n: 5200 }), fountain(R, -154, -1.5, { height: 0.09, spread: 0.9, n: 2200, size: 0.036 }),
+    fountain(R, -255, -18.7, { height: 0.18, spread: 0.85, n: 4200 }), fountain(R, -209.7, -29, { height: 0.09, spread: 0.9, n: 2200, size: 0.036 }),
+    fountain(R, -54.7, -43.6, { height: 0.09, spread: 0.9, n: 2200, size: 0.036 }),
+    lavaSpots(R, [[-123, 62, 1], [-154, -1.5, 0.7], [-255, -18.7, 1], [-209.7, -29, 0.7], [-54.7, -43.6, 0.6], [-308.8, 13, 1.3], [-243, -12, 0.8], [-114.7, 24.5, 0.8], [-171, 18, 0.6], [-160, -20, 0.7], [-133, 39, 0.8], [-338, 45.5, 0.9]]),
+  ),
+  enceladus: (mesh, R) => {
+    for (const [lon, lat] of [[30, -79], [55, -84], [150, -80], [200, -76], [230, -83], [310, -80], [345, -74], [100, -76]])
+      mesh.add(fountain(R, lon, lat, { height: 1.35, spread: 0.1, fall: 0, n: 1500, color: '#d3e8ff', size: 0.075, bright: 0.05, rate: 0.05 }));
+  },
+  titan: (mesh, R) => mesh.add(atmoShell(R, { air: [0.03, 0.03, 0.06], haze: [0.5, 0.29, 0.09], loss: [0.5, 0.5, 0.55], h: 0.02, sun: 6 })),
+};
+// מאיפה מסתכלים על כל ירח: כמה לכיוון השמש, כמה הצידה וכמה למעלה, ובמרחק של כמה רדיוסים
+const MOON_VIEW = {
+  default: [0.6, 0.8, 0.22, 4.6], io: [0.1, 0.8, 0.12, 4.4], enceladus: [-0.75, 0.46, -0.12, 6.2], titan: [0.45, 0.8, 0.2, 4.6], charon: [0.7, 0.5, 0.2, 4.6],
+};
+const pxHeight = new THREE.Vector2();
 // הירחים של מאדים קטנים מדי להיות כדורים: היחס האמיתי בין הצירים (לכיוון מאדים, לגובה, לכיוון התנועה)
 const MOON_SHAPE = { phobos: [1.17, 0.82, 1.03], deimos: [1.26, 0.82, 0.97] };
 // uRight/uUp/uFwd: הצירים של המצלמה בתוך השמש (במערכת שמסתובבת איתה), כדי שהלהבות וההתפרצויות יהיו מקומות על השמש עצמה
@@ -129,6 +157,11 @@ const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, 
 composer.addPass(new RenderPass(scene, camera));
 const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.75, 0.55, 0.9);
 composer.addPass(bloomPass);
+// three r169 חותכת את הטשטוש באמצע העקומה, ולכן סביב כל כוכב בהיר נוצרה הילה מרובעת: מרחיבים פי שניים, עם עקומת פעמון שלמה
+for (const m of bloomPass.separableBlurMaterials) {
+  const n = (m.defines.KERNEL_RADIUS *= 2);
+  m.uniforms.gaussianCoefficients.value = Array.from({ length: n }, (_, i) => Math.exp(-4.5 * (i / n) ** 2));
+}
 // קרני אור חלשות מהשמש (god rays): לכל פיקסל אוספים אור מהנקודות הבהירות בדרך אל השמש על המסך, והוא דועך עם המרחק.
 // עדין מאוד – רק כדי שהאור "יישפך" מעט, כמו בעדשה של מצלמה. רק במחשב (יחד עם ה־bloom)
 const godRays = new ShaderPass({
@@ -230,7 +263,7 @@ function applyDetailed(id, map, bump) {
 
 // ---------- חגורת האסטרואידים ----------
 // "גוף" מיוחד: אין לו כדור, רק נקודה במרכז החגורה שהמצלמה טסה אליה
-const belt = { data: ASTEROID_BELT, group: new THREE.Object3D(), isBelt: true, moons: [], au: new THREE.Vector3(0, 0, 2.75) };
+const belt = { data: ASTEROID_BELT, group: new THREE.Object3D(), isBelt: true, moons: [], slow: 0.2, au: new THREE.Vector3(0, 0, 2.75) };
 const asteroids = makeAsteroids(2600);
 const asteroidPoints = (() => {
   const pos = new Float32Array(asteroids.length * 3);
@@ -259,6 +292,144 @@ const asteroidPoints = (() => {
   return pts;
 })();
 
+// צורות אמיתיות שמדדו חלליות (המקורות ב־README), ברדיוס 1. הקובץ: שני uint16 (כמה קודקודים ומשולשים), xyz ב־int16, משולשים ב־uint16
+async function shapeOf(name) {
+  const buf = await (await fetch(`shapes/${name}.bin`)).arrayBuffer();
+  const [nv, nt] = new Uint16Array(buf, 0, 2);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(Float32Array.from(new Int16Array(buf, 4, nv * 3), (x) => x / 32767), 3));
+  geo.setIndex(new THREE.BufferAttribute(new Uint16Array(buf, 4 + nv * 6, nt * 3), 1));
+  geo.computeVertexNormals();
+  return geo;
+}
+// פני סלע בלי תמונה: גרגירים, מכתשים קטנים וגבשושיות שמחושבים מהמקום על הסלע עצמו. LITE: לסלעים הקטנים, בלי מכתשים
+const ROCK_GLSL = `
+  varying vec3 vRock;
+  float rk1(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+  float rkN(vec3 x) {
+    vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(mix(rk1(i), rk1(i + vec3(1, 0, 0)), f.x), mix(rk1(i + vec3(0, 1, 0)), rk1(i + vec3(1, 1, 0)), f.x), f.y),
+               mix(mix(rk1(i + vec3(0, 0, 1)), rk1(i + vec3(1, 0, 1)), f.x), mix(rk1(i + vec3(0, 1, 1)), rk1(i + vec3(1, 1, 1)), f.x), f.y), f.z);
+  }
+  float rkCrater(vec3 p) {
+    vec3 i = floor(p), f = fract(p); float h = 0.0;
+    for (int z = -1; z <= 1; z++) for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+      vec3 g = vec3(float(x), float(y), float(z)), c = i + g;
+      float r = 0.18 + 0.32 * rk1(c + 3.7) * rk1(c + 9.1);
+      float d = length(g + 0.2 + 0.6 * vec3(rk1(c), rk1(c + 1.3), rk1(c + 5.9)) - f) / r;
+      h += r * (d < 1.0 ? 0.9 * d * d - 0.75 : 0.15 * exp(-(d - 1.0) * 6.0));
+    }
+    return h;
+  }
+  #ifdef LITE
+  float rkH(vec3 p) { return 0.09 * rkN(p * 3.3) + 0.06 * rkN(p * 8.0) + 0.03 * rkN(p * 19.0); }
+  #else
+  float rkH(vec3 p) { return 0.16 * rkCrater(p * 5.0) + 0.07 * rkCrater(p * 13.0 + 4.0) + 0.05 * rkN(p * 9.0) + 0.022 * rkN(p * 22.0); }
+  #endif`;
+function rockMaterial(color, bump = 0.5, lite = false) {
+  const mat = new THREE.MeshStandardMaterial({ color, roughness: 1 });
+  if (lite) mat.defines.LITE = 1;
+  mat.onBeforeCompile = (sh) => {
+    sh.vertexShader = 'varying vec3 vRock;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvRock = position;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>\n${ROCK_GLSL}`)
+      .replace('#include <map_fragment>', 'diffuseColor.rgb *= 0.62 + 0.5 * rkN(vRock * 3.1) + 0.3 * rkN(vRock * 17.0) + 0.1 * rkN(vRock * 45.0);')
+      .replace('#include <normal_fragment_maps>', `{
+        // השיפוע של הגובה שחושב למעלה, מסובב מהצירים של הסלע אל המסך
+        float e = 0.012, h0 = rkH(vRock);
+        vec3 g = vec3(rkH(vRock + vec3(e, 0, 0)), rkH(vRock + vec3(0, e, 0)), rkH(vRock + vec3(0, 0, e))) - h0;
+        vec3 gx = dFdx(vRock), gy = dFdy(vRock), vx = dFdx(-vViewPosition), vy = dFdy(-vViewPosition);
+        vec3 r1 = cross(vy, normal), r2 = cross(normal, vx); float det = dot(vx, r1);
+        vec3 sg = sign(det) * (dot(g, gx) * r1 + dot(g, gy) * r2) / e;
+        normal = normalize(abs(det) * normal - ${bump.toFixed(2)} * length(vx) / max(length(gx), 1e-6) * sg);
+      }`);
+  };
+  mat.customProgramCacheKey = () => `rock${bump}`;
+  return photoLook(mat, { k: 1.5 });
+}
+// החגורה כסלעים שמסתובבים במקום נקודות, ובתחנה עצמה קרס האמיתי (מצילומי החללית Dawn) ושלושה אסטרואידים אמיתיים מהחגורה.
+// נטען רק כשמתקרבים; עד אז (או אם הטעינה נכשלה) רואים את הנקודות
+const beltRocks = [], beltHeroes = [], ROCKS = touchDevice ? 1200 : 2600; // בטלפון פחות סלעים, ופשוטים יותר
+const beltTurn = asteroids.map((_, i) => ({
+  size: 0.035 + 0.17 * Math.random() ** 5, squeeze: 0.62 + 0.38 * Math.random(),
+  axis: new THREE.Vector3().randomDirection(), speed: 0.1 + Math.random() * 0.5, phase: i,
+}));
+// גרסה קלה של אותה צורה: כל קודקוד של כדור קטן זז אל המרחק של הסלע האמיתי בכיוון שלו
+function lightRock(geo) {
+  const ball = new THREE.IcosahedronGeometry(1, touchDevice ? 2 : 3);
+  ball.deleteAttribute('uv');
+  ball.deleteAttribute('normal');
+  const out = mergeVertices(ball), p = out.attributes.position, src = geo.attributes.position;
+  const d = new THREE.Vector3(), q = new THREE.Vector3();
+  for (let i = 0; i < p.count; i++) {
+    d.fromBufferAttribute(p, i).normalize();
+    let best = -9, r = 1;
+    for (let j = 0; j < src.count; j += 2) {
+      const l = q.fromBufferAttribute(src, j).length(), c = d.dot(q) / l;
+      if (c > best) { best = c; r = l; }
+    }
+    p.setXYZ(i, d.x * r, d.y * r, d.z * r);
+  }
+  out.computeVertexNormals();
+  return out;
+}
+let rocksLoading = false;
+async function loadRocks() {
+  if (rocksLoading) return;
+  rocksLoading = true;
+  try {
+    const [map, ...shapes] = await Promise.all([loadTexture('shapes/ceres-2k.jpg', true), ...['ida', 'lutetia', 'mathilde'].map(shapeOf)]);
+    const col = new THREE.Color();
+    const rocks = shapes.map((shape, k) => {
+      const ids = asteroids.map((_, i) => i).filter((i) => i < ROCKS && i % shapes.length === k);
+      const m = new THREE.InstancedMesh(lightRock(shape), rockMaterial('#ffffff', 0.7, true), ids.length);
+      ids.forEach((_, j) => {
+        const v = 0.16 + Math.random() * 0.2;
+        m.setColorAt(j, col.setRGB(v * 1.06, v * 0.95, v * 0.84));
+      });
+      m.frustumCulled = false;
+      m.userData.ids = ids;
+      return m;
+    });
+    const ceres = new THREE.Mesh(
+      new THREE.SphereGeometry(CERES_R, 128, 64),
+      photoLook(new THREE.MeshStandardMaterial({ map, color: '#c9c4bd', roughness: 1 }), { k: 1.25 }),
+    );
+    const heroes = [[2, '#8d8276', 0.5, [4.1, 0.75, 1.5]], [0, '#94816c', 0.36, [-3.9, -0.95, 1.7]], [1, '#9a8c80', 0.42, [1.3, 1.65, 3.1]]].map(([k, color, size, at]) => {
+      const m = new THREE.Mesh(shapes[k], rockMaterial(color));
+      m.scale.setScalar(size);
+      m.position.set(...at);
+      return m;
+    });
+    belt.group.add(ceres, ...heroes);
+    belt.ceres = ceres;
+    scene.add(belt.group, ...rocks);
+    beltHeroes.push(...heroes);
+    beltRocks.push(...rocks);
+  } catch {
+    rocksLoading = false; // ננסה שוב בפעם הבאה שמגיעים
+  }
+}
+const CERES_R = 1.15;
+const rockTmp = { m: new THREE.Matrix4(), q: new THREE.Quaternion(), s: new THREE.Vector3(), v: new THREE.Vector3() };
+function updateRocks() {
+  if (!beltRocks.length || !belt.group.visible) return;
+  const t = sunUniforms.uTime.value, src = asteroidPoints.geometry.attributes.position, k = 1 + scaleMix * 1.5;
+  const { m, q, s, v } = rockTmp;
+  for (const mesh of beltRocks) {
+    mesh.userData.ids.forEach((i, j) => {
+      const r = beltTurn[i];
+      v.fromBufferAttribute(src, i);
+      // סלע שמתקרב לקרס או למצלמה מתכווץ, כדי שלא יעבור דרכם
+      const free = THREE.MathUtils.smoothstep(v.distanceTo(belt.group.position), CERES_R + 0.1, CERES_R + 0.5) * THREE.MathUtils.smoothstep(v.distanceTo(camera.position), 0.4, 1.2);
+      const size = r.size * k * free;
+      mesh.setMatrixAt(j, m.compose(v, q.setFromAxisAngle(r.axis, r.phase + t * r.speed), s.set(size * r.squeeze, size, size)));
+    });
+    mesh.instanceMatrix.needsUpdate = true;
+  }
+  belt.ceres.rotation.y = 1.09 + t * 0.01; // מתחילים כשהכתמים הבהירים במכתש אוקטור פונים אלינו
+  beltHeroes.forEach((h, i) => h.rotation.set(i * 1.3 + t * (0.05 + i * 0.02), i * 2.1 + t * 0.07, 0.4));
+}
+
 function updateAsteroids() {
   const attr = asteroidPoints.geometry.attributes.position;
   const v = new THREE.Vector3();
@@ -269,6 +440,7 @@ function updateAsteroids() {
   attr.needsUpdate = true;
   asteroidPoints.material.size = 0.22 * (1 + scaleMix * 1.5);
   toDisplay(belt.au, belt.group.position);
+  updateRocks();
 }
 
 // ---------- חומרים מיוחדים ----------
@@ -305,7 +477,7 @@ const LOOK_GLSL = `
   }`;
 const DOT_NL = 'float dotNL = saturate( dot( geometryNormal, directLight.direction ) );';
 const GGX = 'BRDF_GGX( directLight.direction, geometryViewDir, geometryNormal, material )';
-function photoLook(mat, { k = 1, flow = 0, shear = 0, occ = null, bands = 0, haze = 0, spot = null } = {}) {
+function photoLook(mat, { k = 1, sunset = null, flow = 0, shear = 0, occ = null, bands = 0, haze = 0, spot = null } = {}) {
   const prev = mat.onBeforeCompile, prevKey = mat.customProgramCacheKey;
   // occ: הירח שמטיל צל על כוכב הלכת (ליקוי), אם יש – מקום ורדיוס בעולם
   const occU = occ || { uOccPos: { value: new THREE.Vector3() }, uOccR: { value: 0 } };
@@ -335,6 +507,13 @@ function photoLook(mat, { k = 1, flow = 0, shear = 0, occ = null, bands = 0, haz
             reflectedLight.directSpecular *= kk;
           }
         }`);
+    if (sunset) {
+      sh.fragmentShader = sh.fragmentShader.replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+        {
+          float sc = max(dot(geometryNormal, normalize((viewMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz + vViewPosition)), 0.0);
+          reflectedLight.directDiffuse *= exp(-vec3(${sunset.map((x) => x.toFixed(3)).join(',')}) * (15.9 / (15.9 * sc + 1.0) - 0.94));
+        }`);
+    }
     if (flow) {
       // פסים שזורמים: כל רוחב גאוגרפי זז בקצב קצת אחר (sin), ועוד עיוות רך של רעש שמשתנה לאט
       sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>', `
@@ -375,19 +554,20 @@ function photoLook(mat, { k = 1, flow = 0, shear = 0, occ = null, bands = 0, haz
         #endif`);
     }
   };
-  mat.customProgramCacheKey = () => `${prevKey ? prevKey.call(mat) : ''}|look${flow ? '-flow' : ''}${haze ? '-haze' : ''}${spot ? '-spot' : ''}`;
+  mat.customProgramCacheKey = () => `${prevKey ? prevKey.call(mat) : ''}|look${sunset ? `-sunset${sunset}` : ''}${flow ? '-flow' : ''}${haze ? '-haze' : ''}${spot ? '-spot' : ''}`;
   mat.userData.occ = occU;
   return mat;
 }
 
-// אטמוספירה: קליפה שקופה סביב כוכב הלכת. לכל פיקסל מחשבים באיזה גובה קו הראייה עובר הכי קרוב לכוכב:
-// קרוב לפני השטח – זוהר חזק, ובקצה – דק ובהיר; ורחוק יותר – נעלם. רק בצד המואר (כמו האוויר שמפזר את אור השמש)
-function atmoShell(radius, color, strength) {
-  const R1 = 1.12;
-  const mesh = new THREE.Mesh(
-    new THREE.SphereGeometry(radius * R1, 64, 32),
+// אטמוספירה אמיתית: לאורך קו הראייה מחשבים כמה אור שמש האוויר מפזר אלינו בכל צבע, וכמה הוא בולע בדרך.
+// מזה נוצרים לבד השוליים הכחולים, הפס הכתום של השקיעה בגבול הלילה, והטבעת הזוהרת כשהשמש מאחורי הכוכב
+function atmoShell(radius, { air, haze, loss, h, sun }) {
+  const top = 1 + 7 * h;
+  return new THREE.Mesh(
+    new THREE.SphereGeometry(radius * top * 1.002, 96, 48),
     new THREE.ShaderMaterial({
-      uniforms: { uColor: { value: new THREE.Color(color) }, uStrength: { value: strength }, uSunView: sunView, uR: { value: radius } },
+      uniforms: { uAir: { value: new THREE.Vector3(...air) }, uHaze: { value: new THREE.Vector3(...haze) }, uLoss: { value: new THREE.Vector3(...loss) }, uSun: { value: sun }, uSunView: sunView, uR: { value: radius } },
+      defines: { H: h.toFixed(5), TOP: top.toFixed(5), AIR_STEPS: touchDevice ? 7 : 12 },
       vertexShader: `${LOGDEPTH_V[0]}
         varying vec3 vP; varying vec3 vC; varying float vS;
         void main() {
@@ -399,32 +579,225 @@ function atmoShell(radius, color, strength) {
           ${LOGDEPTH_V[1]}
         }`,
       fragmentShader: `${LOGDEPTH_F[0]}
-        uniform vec3 uColor; uniform float uStrength; uniform vec3 uSunView; uniform float uR;
+        uniform vec3 uAir; uniform vec3 uHaze; uniform vec3 uLoss; uniform float uSun; uniform vec3 uSunView; uniform float uR;
         varying vec3 vP; varying vec3 vC; varying float vS;
+        // כמה אוויר יש בין נקודה לחלל (1 = ישר למעלה מהקרקע). y: הגובה ביחידות של H, c: קוסינוס הזווית מהאנך
+        float column(float y, float c) {
+          const float X = 1.0 / H;
+          float s = 1.2533 * sqrt(X + y), up = s / (s * abs(c) + 1.0) * exp(-y);
+          if (c >= 0.0) return up;
+          float low = sqrt(1.0 - c * c) * (X + y);      // הנקודה הכי נמוכה בדרך אל השמש: מתחת לקרקע = לילה
+          return min(2.5066 * sqrt(low) * exp(min(X - low, 12.0)) - up, 1e4);
+        }
         void main() {
           ${LOGDEPTH_F[1]}
-          vec3 D = normalize(vP);
-          float along = dot(vC, D);
-          vec3 closest = D * along;
-          float b = length(vC - closest);
-          float r0 = uR * vS, r1 = uR * ${R1.toFixed(2)} * vS;
-          float x = (b - r0) / (r1 - r0);
-          if (along < 0.0) discard;
-          // מעל הכוכב עצמו (קו הראייה פוגע בו): האוויר נראה רק ליד השוליים, שם מסתכלים דרך שכבה עבה שלו
-          float inner = x < 0.0 ? exp(-5.0 * (1.0 - b / r0)) * 0.9 : 1.0;
-          x = max(x, 0.0);
-          float haze = exp(-2.8 * x) * inner, edge = exp(-12.0 * x) * inner;
-          float cut = 1.0 - smoothstep(0.6, 1.0, x);
-          vec3 n = normalize(closest - vC);
-          float lit = smoothstep(-0.25, 0.4, dot(n, normalize(uSunView - closest)));
-          float a = (0.55 * haze + 0.8 * edge) * cut * lit * uStrength;
-          gl_FragColor = vec4((uColor + 0.5 * edge) * a, 1.0);
+          float k = 1.0 / (uR * vS);
+          vec3 o = -vC * k, d = normalize(vP), L = normalize(uSunView - vC);
+          float b = dot(o, d), c2 = dot(o, o), dA = b * b - c2 + TOP * TOP;
+          if (dA <= 0.0) discard;
+          float t0 = max(-b - sqrt(dA), 0.0), t1 = -b + sqrt(dA), dG = b * b - c2 + 1.0;
+          if (dG > 0.0 && b < 0.0) t1 = -b - sqrt(dG);
+          float dt = (t1 - t0) / float(AIR_STEPS), seen = 0.0, mu = dot(d, L);
+          vec3 sum = vec3(0.0);
+          for (int i = 0; i < AIR_STEPS; i++) {
+            vec3 p = o + d * (t0 + dt * (float(i) + 0.5));
+            float r = length(p), y = max(r - 1.0, 0.0) / H, dens = exp(-y) * dt / H;
+            seen += dens * 0.5;
+            sum += exp(-uLoss * (column(y, dot(p, L) / r) + seen)) * dens;
+            seen += dens * 0.5;
+          }
+          float g = 0.72, phA = 0.0597 * (1.0 + mu * mu), phH = 0.0796 * (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * mu, 1.5) * 0.45 + 0.036;
+          vec3 col = uSun * sum * (uAir * phA + uHaze * phH);
+          col = 1.0 - exp(-col * 1.6);
+          // ישר למטה יש מעט אוויר: שומרים על צבעי הקרקע, והאוויר נראה יותר לכיוון השוליים
+          float thick = 0.45 + 0.55 * smoothstep(1.5, 9.0, seen);
+          col *= thick;
+          #ifdef AIRGLOW
+            // זוהר ירקרק חלש מאוד מעל השוליים של צד הלילה, כמו בצילומים מתחנת החלל
+            float line = sqrt(max(c2 - b * b, 0.0));
+            if (dG <= 0.0) col += vec3(0.012, 0.024, 0.014) * exp(-pow((line - 1.008) / 0.009, 2.0)) * smoothstep(0.25, -0.2, dot(normalize(o - d * b), L));
+          #endif
+          float veil = 0.75 * thick * (1.0 - exp(-dot(uLoss, vec3(0.25, 0.5, 0.25)) * seen));
+          gl_FragColor = vec4(col, veil);
           #include <colorspace_fragment>
         }`,
-      blending: THREE.AdditiveBlending, transparent: true, depthWrite: false,
+      blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+      transparent: true, depthWrite: false,
     }),
   );
+}
+
+// זוהר צפוני ודרומי: וילונות אור סביב הקוטב המגנטי, ירוקים למטה וסגולים למעלה, רק בצד של הלילה.
+// floor: האור הרך שהווילונות מטילים כלפי מטה – זה מה שרואים כשמסתכלים מלמעלה
+function auroraMesh(radius, pole, { colat = 22, low = '#3dff9a', high = '#b04dff', strength = 1 } = {}) {
+  const group = new THREE.Group();
+  group.quaternion.setFromUnitVectors(UP, pole);
+  for (const [layer, floor] of [[0, 1], [0, 0], [1, 0], [2, 0]]) {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(1, 1, 480, floor ? 4 : 1), new THREE.ShaderMaterial({
+      uniforms: { uTime: sunUniforms.uTime, uSunView: sunView, uLow: { value: new THREE.Color(low) }, uHigh: { value: new THREE.Color(high) }, uK: { value: strength } },
+      defines: { FLOOR: floor, LAYER: layer.toFixed(1), R: radius.toFixed(5), COLAT: (colat * DEG).toFixed(5) },
+      vertexShader: `${LOGDEPTH_V[0]}
+        uniform float uTime; varying vec2 vUv; varying vec3 vN; varying vec3 vP;
+        void main() {
+          vUv = uv;
+          float a = uv.x * 6.2831853, t = uTime * 0.12 + LAYER * 9.0;
+          // הווילון מתנופף לאט, וכל שכבה תלויה קצת יותר רחוק מהקוטב
+          float c = COLAT + LAYER * 0.028 + 0.030 * sin(a * 3.0 + t) + 0.016 * sin(a * 7.0 - t * 1.7) + 0.005 * sin(a * 17.0 + t * 2.3) + 0.0015 * sin(a * 41.0 - t * 3.1);
+          float r = mix(1.0145, 1.062, uv.y);
+          #if FLOOR
+            c += (uv.y - 0.45) * 0.17; r = 1.0145;
+          #endif
+          vec3 p = vec3(sin(c) * cos(a), cos(c), sin(c) * sin(a)) * r * R;
+          vN = normalize(normalMatrix * p);
+          vec4 mv = modelViewMatrix * vec4(p, 1.0);
+          vP = mv.xyz;
+          gl_Position = projectionMatrix * mv;
+          ${LOGDEPTH_V[1]}
+        }`,
+      fragmentShader: `${LOGDEPTH_F[0]}
+        uniform float uTime; uniform vec3 uSunView; uniform vec3 uLow; uniform vec3 uHigh; uniform float uK; varying vec2 vUv; varying vec3 vN; varying vec3 vP;
+        float h1(float x) { return fract(sin(x * 127.1) * 43758.5453); }
+        float n1(float x) { float i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f); return mix(h1(i), h1(i + 1.0), f); }
+        void main() {
+          ${LOGDEPTH_F[1]}
+          float night = smoothstep(0.22, -0.3, dot(vN, normalize(uSunView - vP)));
+          if (night < 0.01) discard;
+          float a = vUv.x * 360.0, y = vUv.y, seed = LAYER * 37.0;
+          float patches = smoothstep(0.3, 0.85, 0.6 * n1(a * 0.045 + seed + uTime * 0.03) + 0.4 * n1(a * 0.13 - seed - uTime * 0.05));   // קטעים בהירים שנודדים לאורך הטבעת
+          float rays = 0.45 + 0.9 * n1(a * 1.4 + seed - uTime * 0.25) * n1(a * 0.5 + seed + uTime * 0.2);
+          #if FLOOR
+            float s = exp(-pow((y - 0.45) * 3.6, 2.0));
+            vec3 c = uLow * s * (0.12 + 0.88 * patches) * (0.55 + 0.6 * rays) * 0.3;
+          #else
+            float s = smoothstep(0.0, 0.05, y) * exp(-y * 3.2) * (1.0 - smoothstep(0.7, 1.0, y));
+            vec3 c = mix(uLow, uHigh, smoothstep(0.12, 0.62, y)) * s * (0.07 + 0.95 * patches) * rays * 1.0;
+          #endif
+          gl_FragColor = vec4(c * night * uK, 1.0);
+          #include <colorspace_fragment>
+        }`,
+      blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+    }));
+    m.frustumCulled = false;
+    group.add(m);
+  }
+  return group;
+}
+// גז ואבק שניתזים מהקרקע: נקודות שעפות במסלול של זריקה אמיתית. fall: 0 – לא נופלות בחזרה (אנקלדוס הקטן)
+function fountain(R, lon, lat, { height, spread, fall = 1, n = 900, color = '#a9bbea', size = 0.06, bright = 0.055, rate = 0.09 }) {
+  const geo = new THREE.BufferGeometry(), seed = Float32Array.from({ length: n * 3 }, Math.random);
+  geo.setAttribute('position', new THREE.BufferAttribute(seed, 3));
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { uTime: sunUniforms.uTime, uSunView: sunView, uN: { value: onGlobe(lon, lat) }, uH: { value: 500 }, uColor: { value: new THREE.Color(color) } },
+    defines: { R: R.toFixed(6), HEIGHT: (height * R).toFixed(6), SPREAD: spread.toFixed(4), FALL: fall, SIZE: (size * R).toFixed(6), RATE: rate.toFixed(4) },
+    vertexShader: `${LOGDEPTH_V[0]}
+      uniform float uTime; uniform vec3 uSunView; uniform vec3 uN; uniform float uH; varying float vA;
+      void main() {
+        vec3 s = position;
+        float life = fract(s.x + uTime * RATE * (0.8 + 0.4 * s.y)), th = SPREAD * pow(s.y, FALL == 1 ? 0.33 : 0.5), az = s.z * 6.2831853, x, y;
+        #if FALL
+          float v = sqrt(2.0 * HEIGHT), t = life * 2.0 * v * cos(th);
+          y = v * cos(th) * t - 0.5 * t * t; x = v * sin(th) * t;
+          vA = 0.06 + 0.5 * smoothstep(0.05, 0.45, life);   // אלפי נקודות יוצאות מאותו חור, ולכן שם הן חלשות (אחרת הוא נשרף ללבן)
+          // חוטים: האבק יוצא בסילונים ולא באופן אחיד
+          float jet = 0.5 + 0.5 * sin(az * 19.0 + 4.0 * sin(az * 3.0 + 1.0)), fine = 0.5 + 0.5 * sin(az * 61.0 + 7.0 * sin(az * 5.0));
+          vA *= 0.18 + 1.3 * jet * jet * (0.45 + 0.55 * fine);
+        #else
+          y = HEIGHT * life * cos(th); x = HEIGHT * life * sin(th);
+          vA = pow(1.0 - life, 2.2) * (0.1 + 0.9 * smoothstep(0.0, 0.3, life));
+        #endif
+        vec3 a = normalize(cross(uN, vec3(0.31, 0.2, 0.93))), b = cross(uN, a);
+        vec3 p = uN * (R + y) + (a * cos(az) + b * sin(az)) * x;
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        // האבק זוהר רק במקום שאור השמש מגיע אליו: ענן גבוה מואר גם מעל הצד החשוך
+        vec3 L = normalize(uSunView - mv.xyz), q = normalize(normalMatrix * p) * length(p);
+        float al = dot(q, L);
+        vA *= al > 0.0 ? 1.0 : smoothstep(0.93, 1.02, length(q - L * al) / R);
+        vA *= 1.0 + 2.5 * pow(max(dot(normalize(mv.xyz), L), 0.0), 6.0);     // בהיר יותר כשהשמש מאחוריו
+        vA *= 1.15 - 0.95 * abs(dot(normalize(mv.xyz), normalize(normalMatrix * uN)));   // דליל במבט מלמעלה, סמיך מהצד
+        gl_Position = projectionMatrix * mv;
+        gl_PointSize = max(1.0, SIZE * (0.5 + life) * projectionMatrix[1][1] * uH / gl_Position.w);
+        ${LOGDEPTH_V[1]}
+      }`,
+    fragmentShader: `${LOGDEPTH_F[0]}
+      uniform vec3 uColor; varying float vA;
+      void main() {
+        ${LOGDEPTH_F[1]}
+        float d = length(gl_PointCoord - 0.5) * 2.0;
+        // כל נקודה מכסה קצת ממה שמאחוריה: עשרות יחד נותנות את הצבע של האבק, ולא לבן שרוף
+        float a = min(vA, 2.5) * exp(-d * d * 4.0) * ${bright.toFixed(3)};
+        gl_FragColor = vec4(linearToOutputTexel(vec4(uColor, 1.0)).rgb * a, a);
+      }`,
+    blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, transparent: true, depthWrite: false,
+  });
+  const pts = new THREE.Points(geo, mat);
+  pts.frustumCulled = false;
+  pts.onBeforeRender = (r) => (mat.uniforms.uH.value = r.getDrawingBufferSize(pxHeight).y / 2);
+  return pts;
+}
+// אגמי לבה שזוהרים בצד של הלילה
+function lavaSpots(R, list) {
+  const group = new THREE.Group();
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { uSunView: sunView, uTime: sunUniforms.uTime },
+    vertexShader: `${LOGDEPTH_V[0]}
+      uniform vec3 uSunView; varying vec2 vQ; varying float vK;
+      void main() {
+        vQ = uv * 2.0 - 1.0;
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vK = 0.12 + 0.88 * smoothstep(0.2, -0.15, dot(normalize(normalMatrix * vec3(0.0, 0.0, 1.0)), normalize(uSunView - mv.xyz)));   // בהיר רק בלילה
+        gl_Position = projectionMatrix * mv;
+        ${LOGDEPTH_V[1]}
+      }`,
+    fragmentShader: `${LOGDEPTH_F[0]}
+      uniform float uTime; varying vec2 vQ; varying float vK;
+      void main() {
+        ${LOGDEPTH_F[1]}
+        float d = dot(vQ, vQ), a = exp(-d * 5.0) - exp(-5.0);
+        gl_FragColor = vec4(mix(vec3(1.0, 0.13, 0.01), vec3(1.0, 0.72, 0.3), exp(-d * 16.0)) * max(a, 0.0) * vK * (0.85 + 0.15 * sin(uTime * 2.1 + vQ.x * 3.0)), 1.0);
+        #include <colorspace_fragment>
+      }`,
+    blending: THREE.AdditiveBlending, transparent: true, depthWrite: false,
+  });
+  for (const [lon, lat, k] of list) {
+    const m = new THREE.Mesh(new THREE.CircleGeometry(R * 0.11 * k, 24), mat);
+    m.position.copy(onGlobe(lon, lat)).multiplyScalar(R * 1.004);
+    m.lookAt(m.position.clone().multiplyScalar(2));
+    group.add(m);
+  }
+  return group;
+}
+// גם לענקים האחרים יש טבעות, דקות וכהות: [מרחק, חצי רוחב, בהירות] ברדיוסים של הכוכב. המרחקים אמיתיים, והרוחב מוגדל כדי שיראו
+function thinRings(size, list, color) {
+  const last = Math.max(...list.map((r) => r[0] + r[1])) * 1.01, first = Math.min(...list.map((r) => r[0] - r[1])) * 0.99;
+  const mesh = new THREE.Mesh(new THREE.RingGeometry(size * first, size * last, 256, 1), new THREE.ShaderMaterial({
+    uniforms: { uList: { value: list.map((r) => new THREE.Vector3(...r)) }, uColor: { value: new THREE.Color(color) }, uSunView: sunView },
+    defines: { N: list.length, SIZE: size.toFixed(5) },
+    vertexShader: `${LOGDEPTH_V[0]}
+      varying vec2 vQ; varying vec3 vP; varying vec3 vC;
+      void main() { vQ = position.xy / SIZE; vec4 mv = modelViewMatrix * vec4(position, 1.0); vP = mv.xyz; vC = (modelViewMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+        gl_Position = projectionMatrix * mv;
+        ${LOGDEPTH_V[1]}
+      }`,
+    fragmentShader: `${LOGDEPTH_F[0]}
+      uniform vec3 uList[N]; uniform vec3 uColor; uniform vec3 uSunView; varying vec2 vQ; varying vec3 vP; varying vec3 vC;
+      void main() {
+        ${LOGDEPTH_F[1]}
+        float r = length(vQ), px = fwidth(r), a = 0.0;
+        // טבעת דקה מפיקסל מצוירת ברוחב פיקסל וחלשה יותר, כדי שלא תהבהב
+        for (int i = 0; i < N; i++) { float w = max(uList[i].y, px * 0.75); a = max(a, (1.0 - smoothstep(w * 0.6, w, abs(r - uList[i].x))) * uList[i].z * uList[i].y / w); }
+        vec3 L = normalize(uSunView - vC), q = vP - vC; float al = dot(q, L), R = length(q) / max(r, 1e-4);
+        float lit = al > 0.0 ? 1.0 : smoothstep(0.98, 1.02, length(q - L * al) / R);       // הצל של הכוכב
+        gl_FragColor = vec4(uColor * (0.08 + 0.92 * lit), a);
+        #include <colorspace_fragment>
+      }`,
+    transparent: true, depthWrite: false, side: THREE.DoubleSide,
+  }));
+  mesh.rotation.x = -Math.PI / 2;
   return mesh;
+}
+// הכיוון של קו אורך וקו רוחב (במעלות) על הכדור, בצירים של הגוף עצמו
+function onGlobe(lon, lat) {
+  return new THREE.Vector3(Math.cos(lat * DEG) * Math.cos(lon * DEG), Math.sin(lat * DEG), -Math.cos(lat * DEG) * Math.sin(lon * DEG));
 }
 
 // השמש: הקצוות כהים יותר מהמרכז, כמו במציאות (limb darkening)
@@ -722,6 +1095,7 @@ function earthMaterial() {
       `#ifdef USE_EMISSIVEMAP
         float ndvE = clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0);
         totalEmissiveRadiance *= texture2D(emissiveMap, vEmissiveMapUv, mix(2.5, 0.0, smoothstep(0.0, 0.5, ndvE))).rgb;
+        totalEmissiveRadiance *= 1.0 - 0.8 * smoothstep(0.1, 0.75, texture2D(uCloud, vMapUv - vec2(uCloudTurn, 0.0)).g); // מוסתר מתחת לעננים
       #endif
       totalEmissiveRadiance *= smoothstep(0.1, -0.28, dot(normal, normalize(uSunView + vViewPosition)));`,
     );
@@ -734,31 +1108,62 @@ function earthMaterial() {
 // "גוף" להסבר הכללי על שביטים (המצלמה טסה לשביט הקרוב ביותר לשמש)
 const cometsInfo = { data: COMETS_INFO, isCometsInfo: true, moons: [] };
 
-// זנב: מלבן שקוף שתמיד פונה למצלמה, בהיר ליד הראש ודועך לאורכו
-function tailMesh(color, strength) {
-  const geo = new THREE.PlaneGeometry(1, 1);
+// זנב: רצועה שקופה שתמיד פונה למצלמה, בהירה ליד הראש ודועכת לאורכה. kind: 0 – חלק (השמש הטסה), 1 – גז, 2 – אבק
+function tailMesh(color, strength, kind = 0) {
+  const geo = new THREE.PlaneGeometry(1, 1, kind === 2 ? 48 : 1, 1);
   geo.translate(0.5, 0, 0);
   const mesh = new THREE.Mesh(geo, new THREE.ShaderMaterial({
-    uniforms: { color: { value: new THREE.Color(color) }, strength: { value: strength } },
+    uniforms: { color: { value: new THREE.Color(color) }, strength: { value: strength }, uTime: sunUniforms.uTime, uBend: { value: new THREE.Vector3() } },
+    defines: { KIND: kind },
     vertexShader: `${LOGDEPTH_V[0]}
-      varying vec2 vUv;
+      varying vec2 vUv; uniform vec3 uBend;
       void main() {
         vUv = uv;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        // האבק מפגר אחרי השביט ככל שהוא מתרחק: הזנב מתעקל כמו מים מצינור שזז
+        vec4 w = modelMatrix * vec4(position, 1.0);
+        w.xyz += uBend * uv.x * uv.x;
+        gl_Position = projectionMatrix * viewMatrix * w;
         ${LOGDEPTH_V[1]}
       }`,
     fragmentShader: `${LOGDEPTH_F[0]}
-      uniform vec3 color; uniform float strength; varying vec2 vUv;
+      uniform vec3 color; uniform float strength; uniform float uTime; varying vec2 vUv;
+      float h1(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float n2(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(h1(i), h1(i + vec2(1, 0)), f.x), mix(h1(i + vec2(0, 1)), h1(i + vec2(1, 1)), f.x), f.y); }
       void main() {
         ${LOGDEPTH_F[1]}
         float x = vUv.x;
         float y = (vUv.y - 0.5) * 2.0;
-        float w = 0.15 + 0.85 * x;
-        float a = pow(1.0 - x, 1.4) * exp(-3.0 * y * y / (w * w)) * strength;
-        gl_FragColor = vec4(color * a, 1.0);
+        #if KIND == 1
+          // גז: החוטים מתנופפים יותר ככל שמתרחקים מהראש, וגושים בהירים רצים לאורכם
+          float yy = y + (n2(vec2(x * 4.0 - uTime * 0.35, 1.7)) - 0.5) * 0.55 * x + (n2(vec2(x * 13.0 - uTime * 0.8, 5.1)) - 0.5) * 0.12 * x;
+          float w = 0.1 + 0.9 * pow(x, 0.7);
+          float q = yy / w;
+          float threads = pow(n2(vec2(q * 7.0, x * 2.2 - uTime * 0.22)), 2.2) * 1.5 + pow(n2(vec2(q * 19.0 + 3.0, x * 3.5 - uTime * 0.4)), 3.0) * 1.6;
+          float knots = 0.65 + 0.7 * n2(vec2(x * 11.0 - uTime * 0.9, q * 2.0));
+          float a = pow(1.0 - x, 1.25) * exp(-3.4 * q * q) * (0.22 + threads * knots) * strength;
+          a *= smoothstep(1.0, 0.8, abs(y));
+          a *= 0.4 + 0.6 * smoothstep(0.0, 0.3, x);   // הראש בהיר מספיק גם בלי זה
+          vec3 c = mix(color, vec3(0.75, 0.9, 1.0), exp(-7.0 * x));
+        #elif KIND == 2
+          // אבק: מניפה רחבה ורכה עם פסים חלשים (גרגירים שעזבו את השביט יחד)
+          float w = 0.1 + 0.9 * pow(x, 0.75);
+          float q = y / w;
+          float stripes = 0.72 + 0.5 * n2(vec2(q * 3.0 + x * 9.0, x * 2.0 - uTime * 0.05)) * n2(vec2(q * 9.0 + x * 26.0, 2.0));
+          float grain = 0.86 + 0.28 * h1(floor(vec2(x * 900.0 - uTime * 2.0, q * 260.0)));
+          float a = pow(1.0 - x, 1.5) * exp(-2.6 * q * q) * stripes * grain * strength * (0.3 + 0.7 * smoothstep(0.0, 0.3, x));
+          a *= smoothstep(1.0, 0.75, abs(y));
+          vec3 c = mix(color, vec3(1.0, 0.95, 0.82), exp(-6.0 * x));
+        #else
+          float w = 0.15 + 0.85 * x;
+          float a = pow(1.0 - x, 1.4) * exp(-3.0 * y * y / (w * w)) * strength;
+          vec3 c = color;
+        #endif
+        gl_FragColor = vec4(min(c * a, 1.0), 1.0);
         #include <colorspace_fragment>
       }`,
-    blending: THREE.AdditiveBlending,
+    // "מסך" ולא חיבור: שכבות אור שחופפות מתבהרות זו עם זו, אבל לא נשרפות ללבן (בטלפון אין bloom שמרכך אותן)
+    blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcColorFactor,
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
@@ -769,6 +1174,41 @@ function tailMesh(color, strength) {
   return mesh;
 }
 
+// הענן סביב הראש (הילה): בהיר מאוד באמצע ובלי שוליים, וסילוני גז מהצד שהשמש מחממת
+function comaMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: { uTime: sunUniforms.uTime, uAct: { value: 0 }, uSunDir: { value: new THREE.Vector2(1, 0) } },
+    vertexShader: `${LOGDEPTH_V[0]}
+      varying vec2 vP;
+      void main() {
+        vP = position.xy;
+        vec4 mv = modelViewMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+        mv.xy += position.xy * length(modelMatrix[0].xyz);
+        gl_Position = projectionMatrix * mv;
+        ${LOGDEPTH_V[1]}
+      }`,
+    fragmentShader: `${LOGDEPTH_F[0]}
+      uniform float uTime; uniform float uAct; uniform vec2 uSunDir; varying vec2 vP;
+      float h1(float x) { return fract(sin(x * 127.1) * 43758.5453); }
+      float n1(float x) { float i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f); return mix(h1(i), h1(i + 1.0), f); }
+      void main() {
+        ${LOGDEPTH_F[1]}
+        float r = length(vP);
+        if (r > 1.0) discard;
+        float edge = 1.0 - smoothstep(0.35, 1.0, r);
+        float glow = 0.006 / (r * r + 0.012) + 0.075 * exp(-r * 4.0);
+        float a = atan(vP.y * uSunDir.x - vP.x * uSunDir.y, dot(vP, uSunDir));
+        float curl = a + r * 1.6;                       // השביט מסתובב, ולכן הסילונים מתעקלים כמו מים מממטרה
+        float jets = pow(n1(curl * 3.2 + 40.0 + uTime * 0.05), 3.0) + 0.6 * pow(n1(curl * 8.0 + 11.0 - uTime * 0.07), 4.0);
+        jets *= smoothstep(-0.35, 0.8, cos(a)) * exp(-r * 5.0) * 0.9;
+        vec3 c = mix(vec3(0.42, 0.86, 0.78), vec3(1.0, 0.97, 0.9), clamp(exp(-r * 7.0) * 1.5, 0.0, 1.0));   // רחוק מהראש גז הפחמן זוהר בירוק
+        gl_FragColor = vec4(c * (glow + jets) * edge * (0.25 + 0.75 * uAct), 1.0);
+        #include <colorspace_fragment>
+      }`,
+    blending: THREE.AdditiveBlending, transparent: true, depthWrite: false,
+  });
+}
+
 function createComet(data) {
   const group = new THREE.Group();
   scene.add(group);
@@ -777,18 +1217,27 @@ function createComet(data) {
     new THREE.MeshStandardMaterial({ color: '#b8b0a6', emissive: '#3a3630', roughness: 1 }),
   );
   group.add(nucleus);
-  const coma = new THREE.Sprite(new THREE.SpriteMaterial({
-    map: glowTexture('rgba(235,245,255,1)', 'rgba(120,180,255,0)'),
-    color: data.color, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true,
-  }));
+  const coma = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), comaMaterial());
+  coma.frustumCulled = false;
   group.add(coma);
   const comet = {
     data, group, nucleus, coma, isComet: true, moons: [], au: new THREE.Vector3(),
-    ion: tailMesh('#7fb4ff', 1.1), dust: tailMesh('#ffe0a0', 0.85),
+    ion: tailMesh('#5f9dff', 1.0, 1), dust: tailMesh('#ffd592', 0.75, 2),
     prev: new THREE.Vector3(), vel: new THREE.Vector3(0, 0, 1),
     orbitAU: cometOrbitPoints(data.el, 720), orbitLine: createOrbit(data.color, 720),
   };
   nucleus.userData.body = comet;
+  // הצורה נטענת כשטסים לשביט: ל־67P הצורה האמיתית ("ברווז גומי") שמדדה החללית רוזטה, להאלי סלע מוארך,
+  // ולאנקה (שאת הצורה שלו לא מכירים) סלע עגלגל
+  comet.loadShape = () => {
+    comet.loadShape = null;
+    shapeOf({ cg67p: '67p', halley: 'ida' }[data.id] ?? 'mathilde').then((geo) => {
+      nucleus.geometry.dispose();
+      nucleus.geometry = geo;
+      nucleus.material = rockMaterial('#6f665e');
+      nucleus.scale.setScalar(0.3);
+    }).catch(() => {}); // לא נטען: נשאר כדור
+  };
   comet.label = createLabel(comet);
   return comet;
 }
@@ -815,13 +1264,17 @@ function updateComets() {
     if (c.prev.distanceToSquared(c.group.position) > 1e-10) c.vel.subVectors(c.group.position, c.prev).normalize();
     const act = Math.min(1, Math.max(0, (4.5 - c.au.length()) / 3.6)) ** 1.5;
     c.coma.scale.setScalar(0.6 + act * 3.4);
-    c.coma.material.opacity = 0.35 + act * 0.65;
+    c.coma.material.uniforms.uAct.value = act;
+    const sv = c.coma.material.uniforms.uSunDir.value, view = tailTmp[0].copy(c.group.position).negate().transformDirection(camera.matrixWorldInverse);
+    sv.set(view.x, view.y).normalize();
+    c.nucleus.rotation.set(0.5, sunUniforms.uTime.value * 0.12, 0.2);
     const far = 1 + scaleMix * 3;
     const [anti, dust] = cometDir;
     anti.copy(c.group.position).normalize(); // זנב הגז: תמיד הרחק מהשמש
-    dust.copy(anti).multiplyScalar(0.8).addScaledVector(c.vel, -0.45).normalize(); // זנב האבק: מתעקל אחורה
-    setTail(c.ion, c.group.position, anti, act * 16 * far, 0.5 + act * 1.4);
-    setTail(c.dust, c.group.position, dust, act * 11 * far, 0.9 + act * 2.8);
+    dust.copy(anti).multiplyScalar(0.92).addScaledVector(c.vel, -0.2).normalize(); // זנב האבק: מתעקל אחורה
+    setTail(c.ion, c.group.position, anti, act * 19 * far, 0.5 + act * 2.6);
+    setTail(c.dust, c.group.position, dust, act * 15 * far, 0.8 + act * 4.4);
+    c.dust.material.uniforms.uBend.value.copy(c.vel).multiplyScalar(-3.4 * act * far);
   }
 }
 
@@ -1034,7 +1487,9 @@ function updateGalaxyMotion(dt) {
   for (const b of bodies) if (b.orbitLine) b.orbitLine.material.opacity = (b === selected ? 0.85 : b.highlight ? 0.95 : 0.3) * lineK * (1 - motionMix) * (1 - milkyMix);
   // גם כשמסתכלים על הגלקסיה מבחוץ (שם מערכת השמש קטנה מנקודה)
   asteroidPoints.material.opacity = (1 - motionMix) * (1 - milkyMix);
-  asteroidPoints.visible = motionMix < 0.99 && milkyMix < 0.99;
+  // הנקודות מחליפות את הסלעים רק עד שהם נטענים
+  asteroidPoints.visible = !beltRocks.length && motionMix < 0.99 && milkyMix < 0.99;
+  for (const m of [...beltRocks, belt.group]) m.visible = motionMix < 0.3 && milkyMix < 0.3;
   for (const c of comets) {
     c.group.visible = c.orbitLine.visible = motionMix < 0.5 && milkyMix < 0.5;
     if (motionMix >= 0.5) c.ion.visible = c.dust.visible = false;
@@ -1839,6 +2294,7 @@ const blackHole = (() => {
         vec3 col = vec3(0.0);
         float trans = 1.0;
         bool fell = false;
+        int hits = 0;
         for (int i = 0; i < STEPS; i++) {
           float r2 = dot(p, p), r = sqrt(r2);
           if (r < 1.0) { fell = true; break; }
@@ -1853,7 +2309,7 @@ const blackHole = (() => {
           if (dStar < STAR_R) { col += trans * vec3(1.6, 1.35, 0.95); trans = 0.0; break; }
           if (p.y * pn.y < 0.0) {
             vec3 q = mix(p, pn, p.y / (p.y - pn.y));
-            vec4 d = disk(q, normalize(v));
+            vec4 d = ++hits > 2 ? vec4(0.0) : disk(q, normalize(v));   // מהפעם השלישית התמונה דקה מפיקסל
             col += trans * d.rgb * d.a;
             trans *= 1.0 - d.a;
             if (trans < 0.02) break;
@@ -1861,6 +2317,9 @@ const blackHole = (() => {
           p = pn;
           if (dot(p, p) > R_OUT * R_OUT && dot(p, v) > 0.0) break;
         }
+        // האור שהקיף את החור: טבעת אחת דקה ורציפה, בדיוק פי 2.6 מהרדיוס שלו
+        float bRing = sqrt(h2), wRing = max(fwidth(bRing) * 1.1, 0.012);
+        col += trans * vec3(1.0, 0.8, 0.5) * exp(-pow((bRing - 2.598) / wRing, 2.0)) * 0.75;
         if (!fell && trans > 0.0) col += trans * sky(normalize(mix(v, dir, edgeK)));
         // רחוק מהחור (קרניים שעוברות רחוק ממנו כמעט לא מתעקמות) הכדור שקוף, ורואים את השמיים האמיתיים שמאחוריו.
         // כך אין "עיגול" עם גבול כשהשמיים שמסביב שונים (למשל בטיסה אל שביל החלב וממנו)
@@ -1927,10 +2386,30 @@ function createBody(data, isSun) {
       new THREE.SphereGeometry(data.size * 1.012, 192, 96),
       new THREE.MeshPhongMaterial({ color: '#ffffff', alphaMap: imageTexture('textures/planets/earth-clouds-2k.jpg', false), transparent: true, depthWrite: false, shininess: 2 }),
     );
+    clouds.material.onBeforeCompile = (sh) => {
+      Object.assign(sh.uniforms, { uTime: sunUniforms.uTime, uSunView: sunView });
+      sh.fragmentShader = 'uniform float uTime; uniform vec3 uSunView;\n' + sh.fragmentShader.replace('#include <emissivemap_fragment>', `
+        // ברקים: מדי פעם סופה אחת בצד הלילה מהבהבת מתוך הענן, בעיקר באזור החם שסביב קו המשווה
+        {
+          vec2 g = vAlphaMapUv * vec2(44.0, 22.0), cell = floor(g);
+          float r0 = fract(sin(dot(cell, vec2(127.1, 311.7))) * 43758.5453), slot = uTime * 0.55 + r0 * 7.0;
+          float r1 = fract(sin(dot(cell + floor(slot) * 1.7, vec2(269.5, 183.3))) * 43758.5453), f = fract(slot);
+          vec2 at = 0.3 + 0.4 * vec2(fract(r1 * 91.7), fract(r1 * 37.3));
+          float warm = 1.0 - smoothstep(0.12, 0.3, abs(vAlphaMapUv.y - 0.5));
+          float blink = exp(-f * 9.0) + 0.8 * exp(-abs(f - 0.22) * 26.0) + 0.6 * exp(-abs(f - 0.34) * 40.0);
+          float night = smoothstep(0.02, -0.2, dot(normal, normalize(uSunView + vViewPosition)));
+          totalEmissiveRadiance += vec3(0.75, 0.85, 1.25) * 5.0 * blink * exp(-dot(g - cell - at, g - cell - at) * 55.0) * step(1.0 - 0.1 * warm, r1) * night;
+        }`);
+    };
     clouds.material.alphaMap.wrapS = THREE.RepeatWrapping; // הצל של העננים זז ביחס לקרקע וחוצה את קצה המפה
     tilt.add(clouds);
   }
-  if (ATMOSPHERES[data.id]) group.add(atmoShell(data.size, ...ATMOSPHERES[data.id]));
+  if (ATMOSPHERES[data.id]) {
+    const shell = atmoShell(data.size, ATMOSPHERES[data.id]);
+    if (data.id === 'earth') shell.material.defines.AIRGLOW = 1;
+    group.add(shell);
+  }
+  if (data.id === 'earth') mesh.add(auroraMesh(data.size, onGlobe(-72.7, 80.7)), auroraMesh(data.size, onGlobe(107.3, -80.7)));
 
   const body = { data, group, tilt, mesh, spin: isSun ? 0 : null, turn: isSun ? null : rotationOf(data.id), isSun, au: new THREE.Vector3(), clouds };
   mesh.userData.body = body;
@@ -1951,6 +2430,8 @@ function createBody(data, isSun) {
     body.orbitLine = createOrbit(data.color);
   }
 
+  if (data.id === 'uranus') tilt.add(thinRings(data.size, [[1.637, 0.004, 0.4], [1.652, 0.004, 0.4], [1.666, 0.004, 0.4], [1.75, 0.006, 0.55], [1.786, 0.006, 0.5], [1.846, 0.004, 0.4], [1.863, 0.005, 0.5], [1.89, 0.006, 0.5], [2.001, 0.014, 0.85]], '#6d7678'));
+  if (data.id === 'neptune') tilt.add(thinRings(data.size, [[1.692, 0.03, 0.1], [2.148, 0.008, 0.4], [2.23, 0.075, 0.035], [2.541, 0.009, 0.45]], '#5d6780'));
   if (data.rings) {
     const inner = data.size * 1.25, outer = data.size * 2.3;
     const ringGeo = new THREE.RingGeometry(inner, outer, 128, 1);
@@ -1977,8 +2458,8 @@ function createBody(data, isSun) {
   }
   if (!isSun) {
     const [flow, shear] = FLOW[data.id] || [0, 0];
-    photoLook(mat, { k: LOOK_K[data.id] ?? 1, flow, shear, bands: data.id === 'saturn' ? 0.5 : 0, haze: data.id === 'mars' ? 0.12 : 0, spot: SPOTS[data.id] || null });
-    if (clouds) photoLook(clouds.material);
+    photoLook(mat, { k: LOOK_K[data.id] ?? 1, flow, shear, bands: data.id === 'saturn' ? 0.5 : 0, haze: data.id === 'mars' ? 0.12 : 0, spot: SPOTS[data.id] || null, sunset: data.id === 'earth' ? ATMOSPHERES.earth.loss : null });
+    if (clouds) photoLook(clouds.material, { sunset: ATMOSPHERES.earth.loss });
   }
 
   if (data.moon) {
@@ -2011,6 +2492,12 @@ function createBody(data, isSun) {
       pivot.add(mesh);
     }
     const entry = { data: m, planet: body, pivot, mesh, turn, angle: null };
+    // "גוף" שהמצלמה יכולה לטוס אליו. slow: זמן איטי (עד 0.4 מעלות של הקפה בשנייה), כדי שהרקע לא ירוץ
+    entry.body = {
+      data: { id: m.id, size: m.render === false ? data.moon.size : m.size }, group: new THREE.Object3D(), planet: body, isMoon: true, moons: [],
+      slow: Math.min(0.002, turn ? 0.007 / Math.abs(turn.rate) : 1),
+    };
+    MOON_FX[m.id]?.(mesh, m.size);
     mesh.userData.moon = entry;
     entry.label = document.createElement('div');
     entry.label.className = 'label moon-label';
@@ -2151,7 +2638,8 @@ let daysPerSecond = 5;
 let playing = true;
 // מהירות זמנית שהפתיחה של הסיור קובעת (null = המהירות שהמשתמש בחר). כשהיא פעילה הזמן רץ גם אם עצרו אותו
 let showSpeed = null;
-const simSpeed = () => showSpeed ?? daysPerSecond;
+let followBody = null; // הגוף שהמצלמה עוקבת אחריו
+const simSpeed = () => showSpeed ?? Math.min(daysPerSecond, followBody?.slow ?? Infinity);
 const timeRuns = () => playing || showSpeed !== null;
 
 function sliderToSpeed(v) {
@@ -2161,7 +2649,10 @@ function sliderToSpeed(v) {
 function updateSpeedLabel() {
   const d = simSpeed();
   let text;
-  if (d < 1) {
+  if (d < 1 / 48) {
+    const n = Math.max(1, Math.round(d * 1440));
+    text = n === 1 ? tt('כל שנייה = דקה', '1 minute per second', '1 минута в секунду') : tt(`כל שנייה = ${n} דקות`, `${n} minutes per second`, `${n} ${ruPlural(n, 'минута', 'минуты', 'минут')} в секунду`);
+  } else if (d < 1) {
     const h = Math.max(1, Math.round(d * 24));
     text = tt(`כל שנייה = ${h} שעות`, `${h} ${h === 1 ? 'hour' : 'hours'} per second`, `${h} ${ruPlural(h, 'час', 'часа', 'часов')} в секунду`);
   } else if (d < 60) {
@@ -2335,9 +2826,12 @@ function updateBodies(dt) {
       b.moon.rotateY(-Math.PI / 2); // lookAt מפנה אלינו את קו האורך 90−, ומרכז המפה הוא הצד שרואים מכדור הארץ
     }
     for (const m of b.moons) {
-      if (!m.pivot) continue;
-      m.angle = turnStep(m.angle, m.turn.angle(simDays) + Math.PI, m.turn.rate * days, 2.5, dt);
-      m.pivot.rotation.y = m.angle;
+      if (m.pivot) {
+        m.angle = turnStep(m.angle, m.turn.angle(simDays) + Math.PI, m.turn.rate * days, 2.5, dt);
+        m.pivot.rotation.y = m.angle;
+      }
+      m.body.group.scale.copy(b.group.scale);
+      m.mesh.getWorldPosition(m.body.group.position);
     }
   }
 }
@@ -2347,7 +2841,6 @@ const sizeOf = (b) => b.data.size * b.group.scale.x;
 // ---------- מצלמה ----------
 const tmp = new THREE.Vector3();
 const lastFollowPos = new THREE.Vector3();
-let followBody = null;
 let tween = null;
 // המרחק של המצלמה מכל כוכב לכת, ביחס לרגיל
 const VIEW_DIST = { earth: 1.3, neptune: 1.4, pluto: 1.5 };
@@ -2374,8 +2867,20 @@ function cruiseEase(total, ramp) {
   return (t) => (t <= 0.5 ? up(t * total) : 1 - up((1 - t) * total));
 }
 
+// ליד הירח, בצד שרואים בו את מה שמיוחד בו. האור תמיד מהצד, ובדרך כלל כוכב הלכת ברקע
+function moonOffset(body) {
+  const [sunward, side, up, far] = MOON_VIEW[body.data.id] ?? MOON_VIEW.default, at = body.group.position;
+  const toSun = at.clone().negate().normalize(), out = at.clone().sub(body.planet.group.position).normalize();
+  out.addScaledVector(toSun, -out.dot(toSun));
+  if (out.length() < 0.3) out.crossVectors(UP, toSun);
+  return toSun.multiplyScalar(sunward).addScaledVector(out.normalize(), side).addScaledVector(UP, up)
+    .normalize().multiplyScalar(sizeOf(body) * far * (camera.aspect < 1 ? 1.7 : 1));
+}
+
 function flyTo(body, duration = null, pose = null) {
   freeGalaxy = false;
+  body?.loadShape?.();
+  if (body?.isBelt || body?.data?.id === 'mars') loadRocks(); // בסיור החגורה באה אחרי מאדים, וכך היא מוכנה מראש
   drift = 0;
   const from = { pos: camera.position.clone(), target: controls.target.clone() };
   let offset;
@@ -2401,10 +2906,10 @@ function flyTo(body, duration = null, pose = null) {
     const sideways = new THREE.Vector3().crossVectors(out, UP).normalize();
     offset = sideways.multiplyScalar(16).addScaledVector(out, -4).add(new THREE.Vector3(0, 6, 0));
   } else if (body.isBelt) {
-    // מבט מלמעלה ומבחוץ על החגורה
-    const out = body.group.position.clone().normalize();
-    const r = body.group.position.length();
-    offset = out.multiplyScalar(r * 0.55).add(new THREE.Vector3(0, r * 0.9, 0));
+    // בתוך החגורה, קרוב לקרס, כשהאור מגיע מהצד
+    offset = body.group.position.clone().normalize().multiplyScalar(-7.7).applyAxisAngle(UP, 66 * DEG).multiplyScalar(camera.aspect < 1 ? 1.15 : 1).add(new THREE.Vector3(0, 2.2, 0));
+  } else if (body.isMoon) {
+    offset = moonOffset(body);
   } else if (body.isSun) {
     offset = new THREE.Vector3(0, 9.2, 25.3).multiplyScalar(camera.aspect < 1 ? 1.6 : 1);
   } else {
@@ -2462,17 +2967,20 @@ function flyTo(body, duration = null, pose = null) {
     duration: duration ?? (cruise ? 7.5 : Math.min(4.5, 1.6 + 0.12 * zoom + Math.min(0.8, travel / 1500))),
   };
   followBody = body;
+  updateSpeedLabel(); // ליד ירח או בחגורה הזמן איטי יותר
   controls.enabled = false;
-  controls.minDistance = body ? sizeOf(body) * 1.6 : 5;
+  controls.minDistance = body ? (body.isBelt ? CERES_R : sizeOf(body)) * 1.6 : 5;
 }
 
 const camQ = new THREE.Quaternion(), camQ1 = new THREE.Quaternion(), camDir = new THREE.Vector3();
+const moonDir = new THREE.Vector3(), lastMoonDir = new THREE.Vector3();
 function updateCamera(dt) {
   if (tween) {
     tween.t = Math.min(1, tween.t + dt / tween.duration);
     const t = tween.t;
     const e = (tween.e = tween.cruise ? tween.cruise(t) : t * t * t * (t * (6 * t - 15) + 10)); // התחלה וסיום רכים מאוד
     const targetPos = tween.body ? tween.body.group.position : ORIGIN;
+    if (tween.body?.isMoon) tween.offset = moonOffset(tween.body); // בתחילת הטיסה הירח עוד מתיישב במקום האמיתי שלו
     const camPos = tween.body ? tmp.copy(targetPos).add(tween.offset) : tween.pose ? tween.pose() : overviewPosition();
     // היעד עשוי לזוז בזמן הטיסה (כוכב לכת מסתובב), ולכן הכיוון והמרחק בסוף מחושבים מחדש בכל פריים
     camDir.subVectors(camPos, targetPos);
@@ -2497,6 +3005,12 @@ function updateCamera(dt) {
     tmp.subVectors(followBody.group.position, lastFollowPos);
     camera.position.add(tmp);
     controls.target.copy(followBody.group.position);
+    if (followBody.isMoon) {
+      // המצלמה מקיפה את כוכב הלכת יחד עם הירח, כך שהיא לא נכנסת לתוכו גם אם נשארים הרבה זמן
+      moonDir.subVectors(followBody.group.position, followBody.planet.group.position).normalize();
+      tmp.subVectors(camera.position, controls.target).applyQuaternion(camQ.setFromUnitVectors(lastMoonDir, moonDir));
+      camera.position.copy(controls.target).add(tmp);
+    }
     if (drift) {
       driftK += (1 - driftK) * Math.min(1, dt * 0.4); // מתחיל בעדינות
       tmp.subVectors(camera.position, controls.target).applyAxisAngle(driftAxis, drift * driftK * dt);
@@ -2504,6 +3018,7 @@ function updateCamera(dt) {
     }
   }
   if (followBody) lastFollowPos.copy(followBody.group.position);
+  if (followBody?.isMoon) lastMoonDir.subVectors(followBody.group.position, followBody.planet.group.position).normalize();
   // "נשימה" עדינה של המסגרת כשמסתכלים על כוכב לכת: זום קטן מאוד שעולה ויורד לאט, כמו מצלמה ביד – התמונה אף פעם לא קפואה
   const breathe = followBody && bodies.includes(followBody) && !tween ? 1 : 0;
   breatheK += (breathe - breatheK) * Math.min(1, dt * 0.5);
@@ -2539,12 +3054,14 @@ function updateViewOffset(dt) {
 // ---------- תוויות על המסך ----------
 // סדר עדיפות לתוויות: הכוכב שנבחר, השמש, ואז מהגדול לקטן. תווית שמתנגשת באחרת מוסתרת.
 // בטיסה בחלל רק השמש וכדור הארץ מקבלים תווית, כדי שהשבילים לא יוסתרו בשמות
-const labelOrder = () => [...(milkyMix > 0.3 ? [] : motionMix > 0.3 ? bodies.filter((b) => b.isSun || b.data.id === 'earth') : bodies), ...(motionMix > 0.3 || milkyMix > 0.3 ? [] : comets)].sort((a, b) => (b === selected) - (a === selected) || b.data.size - a.data.size);
+// ליד ירח ובתוך החגורה השמות של גופים רחוקים היו נופלים על התמונה עצמה, ולכן ליד ירח נשאר רק השם של כוכב הלכת שלו
+const closeUp = () => followBody?.isMoon || followBody?.isBelt;
+const labelOrder = () => closeUp() ? (followBody.planet ? [followBody.planet] : []) : [...(milkyMix > 0.3 ? [] : motionMix > 0.3 ? bodies.filter((b) => b.isSun || b.data.id === 'earth') : bodies), ...(motionMix > 0.3 || milkyMix > 0.3 ? [] : comets)].sort((a, b) => (b === selected) - (a === selected) || b.data.size - a.data.size);
 
 function updateLabels() {
   const w = window.innerWidth, h = window.innerHeight;
   const placed = [];
-  if (milkyMix > 0.3 || motionMix > 0.3) for (const b of [...bodies, ...comets]) b.label.style.display = 'none';
+  if (milkyMix > 0.3 || motionMix > 0.3 || closeUp()) for (const b of [...bodies, ...comets]) b.label.style.display = 'none';
   for (const b of labelOrder()) {
     tmp.copy(b.group.position).project(camera);
     if (tmp.z > 1) {
@@ -2948,6 +3465,7 @@ let pendingResume = null;
 function closeTerm() {
   const st = termState;
   dismissTerm();
+  if (followBody?.isMoon) flyTo(followBody.planet);
   if (!st || $('panel').hidden) return;
   const canResume = st.resume || (st.tourWaiting && tour && tour.index < tourSteps.length - 1);
   if (!canResume) return;
@@ -3267,6 +3785,7 @@ function openMoon(m) {
     if (tour) endTour();
     showBody(m.planet);
   }
+  flyTo(m.body);
   openTerm({ ...m.data, kicker: tt(`ירח של ${m.planet.data.name}`, `Moon of ${m.planet.data.name}`, `Спутник: ${m.planet.data.name}`) }, 'panel');
 }
 
@@ -3902,7 +4421,7 @@ function frame() {
     const sp = sunPosTmp.set(0, 0, 0).project(camera);
     const onScreen = sp.z < 1 ? 1 - THREE.MathUtils.smoothstep(Math.max(Math.abs(sp.x), Math.abs(sp.y)), 0.9, 1.6) : 0;
     godRays.uniforms.uSun.value.set(sp.x * 0.5 + 0.5, sp.y * 0.5 + 0.5);
-    godRays.uniforms.uWeight.value = 0.06 * onScreen * (1 - milkyMix);
+    godRays.uniforms.uWeight.value = 0.06 * onScreen * (1 - milkyMix) * (followBody && !followBody.isSun ? 0.3 : 1);
     godRays.enabled = godRays.uniforms.uWeight.value > 0.001;
     composer.render(dt);
     checkBloomOutput();
