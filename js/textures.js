@@ -1,7 +1,6 @@
 // טקסטורות של כוכבי הלכת.
-// - כדור הארץ והירח: תמונות אמיתיות (מבוססות על צילומי נאס"א) מתוך הדוגמאות של three.js, בתיקייה textures/.
-// - כוכב חמה, מאדים, צדק, שבתאי, אורנוס ונפטון: מפות אמיתיות (Planet Pixel Emporium, מבוססות על צילומי נאס"א).
-// - השמש: פני השטח מתוך מודל תלת־ממדי חופשי (CC BY, ראו README). נוגה ופלוטו: מחושבים (js/texgen.js) – לנוגה רואים את העננים ולפלוטו את ה"לב", כמו בצילומים.
+// - כוכבי הלכת והירח שלנו: מפות אמיתיות (Solar System Scope). פלוטו והירחים: צילומים של חלליות (USGS ופרויקט Celestia). הפרטים ב־README.
+// - השמש: פני השטח מתוך מודל תלת־ממדי חופשי (CC BY, ראו README), ומקרוב – המפה של Solar System Scope.
 // בכל מקרה קודם מוצגת גרסה קטנה ומחושבת שנטענת מיד, ואז היא מוחלפת. אם תמונה לא נטענת – Web Worker
 // מייצר במקומה גרסה מחושבת מפורטת.
 
@@ -59,8 +58,8 @@ export function loadDetailed(ids, onReady) {
 const loader = new THREE.TextureLoader();
 
 // מפות אמיתיות: map = צבע, bump = מפת גובה (הרים ומכתשים)
-// כוכבי הלכת: מפות של Solar System Scope (CC BY 4.0, מבוססות על צילומי נאס"א), ב־2048×1024 לכולם.
-// כשמתקרבים לכוכב לכת במחשב נטענת גרסה מפורטת פי 2 (hiResPath). לנוגה – שכבת העננים העליונה, כמו שהוא נראה באמת
+// כוכבי הלכת: מפות של Solar System Scope (CC BY 4.0, מבוססות על צילומי נאס"א), ב־2048×1024 לכולם. פלוטו: צילומי ניו הורייזנס (USGS).
+// לנוגה – שכבת העננים העליונה, כמו שהוא נראה באמת
 const PHOTOS = {
   sun: { map: 'sun_1024.jpg' },
   mercury: { map: 'planets/mercury-2k.jpg', bump: 'mercury_bump_1024.jpg' },
@@ -70,9 +69,28 @@ const PHOTOS = {
   saturn: { map: 'planets/saturn-2k.jpg' },
   uranus: { map: 'planets/uranus-2k.jpg' },
   neptune: { map: 'planets/neptune-2k.jpg' },
+  pluto: { map: 'planets/pluto-2k.jpg' },
 };
-const HI_RES = ['mercury', 'venus', 'mars', 'jupiter', 'saturn'];
-export const hiResPath = (id) => (HI_RES.includes(id) ? `textures/planets/${id}-4k.jpg` : null);
+const planetFile = (name) => `textures/planets/${name}.jpg`;
+// המפות המפורטות שנטענות כשמתקרבים לכוכב לכת: near – בכל מכשיר, desktop – רק במחשב, max – רק כשהכדור גדול מאוד על המסך.
+// clouds ו־moon: שכבת העננים והירח של כדור הארץ. לאורנוס ולנפטון אין מפה אמיתית מפורטת יותר
+export const HI_RES = {
+  sun: { near: { map: 'textures/sun-4k.jpg' } },
+  mercury: { near: { map: planetFile('mercury-4k') }, desktop: { normalMap: planetFile('mercury-relief-4k') }, max: { map: planetFile('mercury-8k') } },
+  venus: { near: { map: planetFile('venus-4k') } },
+  earth: {
+    near: { map: planetFile('earth-4k'), emissiveMap: planetFile('earth-night-4k') },
+    desktop: { normalMap: planetFile('earth-relief-4k'), specularMap: planetFile('earth-specular-4k') },
+    max: { map: planetFile('earth-8k'), emissiveMap: planetFile('earth-night-8k') },
+  },
+  clouds: { desktop: { alphaMap: planetFile('earth-clouds-4k') } },
+  moon: { near: { map: planetFile('moon-4k') }, desktop: { normalMap: planetFile('moon-relief-2k') } },
+  mars: { near: { map: planetFile('mars-4k') }, desktop: { normalMap: planetFile('mars-relief-4k') }, max: { map: planetFile('mars-8k') } },
+  jupiter: { near: { map: planetFile('jupiter-4k') } },
+  saturn: { near: { map: planetFile('saturn-4k') } },
+  pluto: { near: { map: planetFile('pluto-4k') } },
+};
+export const moonMap = (id) => `textures/moons/${id}.jpg`;
 export { loadTexture };
 export const PHOTO_IDS = Object.keys(PHOTOS);
 
@@ -82,7 +100,8 @@ function loadTexture(path, srgb) {
       if (srgb) tex.colorSpace = THREE.SRGBColorSpace;
       tex.anisotropy = 8;
       tex.wrapS = THREE.RepeatWrapping; // מפה של כדור: הקצה הימני ממשיך את השמאלי (חשוב לפסים שזורמים)
-      resolve(tex);
+      // הפענוח נעשה ברקע, כדי שתמונה גדולה לא תעצור את התנועה
+      tex.image.decode().catch(() => {}).then(() => resolve(tex));
     }, undefined, reject);
   });
 }
@@ -98,9 +117,9 @@ export function loadPhotos(onReady, onFail) {
 
 // הטבעות של שבתאי: צבעים מצילום, שקיפות לפי הצפיפות של כל טבעת
 export function ringPhoto(onReady) {
-  loadTexture('textures/saturn_ring.png', true).then((tex) => {
-    tex.generateMipmaps = false;
-    tex.minFilter = THREE.LinearFilter;
+  loadTexture('textures/saturn-ring-4k.png', true).then((tex) => {
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.anisotropy = 1; // המפה היא שורה אחת, והסינון הרגיל מחליק אותה בדיוק נכון (anisotropy משאיר קווים מנוקדים)
     onReady(tex);
   }).catch(() => {});
 }

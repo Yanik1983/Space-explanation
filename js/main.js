@@ -9,8 +9,8 @@ import { LANG, LOCALE, tt } from './i18n.js';
 // Russian plurals: 1 день, 2 дня, 5 дней
 const ruPlural = (n, one, few, many) => (n % 10 === 1 && n % 100 !== 11 ? one : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? few : many);
 import { SUN, PLANETS, TOUR_INTRO, TOUR_OUTRO, SCALE_REAL, SCALE_COMPRESSED, ASTEROID_BELT, GALAXY_MOTION, BLACK_HOLE, MILKY_WAY, GLOSSARY, GLOSSARY_FORMS, CONTINUE_QUESTION, MOONS, COMETS, COMETS_INFO } from './content.js';
-import { heliocentric, orbitPoints, semiMajor, moonDirection, poleVector, makeAsteroids, asteroidPosition, cometPosition, cometOrbitPoints } from './orbits.js';
-import { planetTexture, ringTexture, glowTexture, imageTexture, loadDetailed, loadPhotos, ringPhoto, hiResPath, loadTexture } from './textures.js';
+import { heliocentric, orbitPoints, semiMajor, moonDirection, poleVector, rotationOf, makeAsteroids, asteroidPosition, cometPosition, cometOrbitPoints } from './orbits.js';
+import { planetTexture, ringTexture, glowTexture, imageTexture, loadDetailed, loadPhotos, ringPhoto, HI_RES, moonMap, loadTexture } from './textures.js';
 import { Narrator, splitSentences, DEFAULT_SETTINGS } from './speech.js';
 import { Presenter } from './kid-presenter.js';
 import { GAL_R, GAL_SUN_R, buildGalaxy, seeded } from './galaxy.js';
@@ -29,11 +29,11 @@ const sunView = { value: new THREE.Vector3() };
 const sunUniforms = { uTime: { value: 0 }, uBoost: { value: 1 } };
 // הצבע והעוצמה של האטמוספירה של כל כוכב לכת (לכוכב חמה ולפלוטו כמעט אין אטמוספירה – ולכן אין להם)
 const ATMOSPHERES = {
-  venus: ['#f3e2b2', 0.6], earth: ['#9ccaff', 0.3], mars: ['#e2a47e', 0.28], jupiter: ['#d9e6ff', 0.3],
-  saturn: ['#eedcb0', 0.28], uranus: ['#c4f0f2', 0.45], neptune: ['#86a2ff', 0.5],
+  venus: ['#f0d9a0', 0.25], earth: ['#9ccaff', 0.3], mars: ['#e2a47e', 0.28], jupiter: ['#d9e6ff', 0.3],
+  saturn: ['#eedcb0', 0.28], uranus: ['#a9dfe4', 0.2], neptune: ['#86a2ff', 0.5],
 };
 // בהירות ומהירות זרימת הפסים לכל כוכב לכת
-const LOOK_K = { mercury: 0.8, venus: 0.95, earth: 1.05, mars: 0.85, jupiter: 0.6, saturn: 0.72, uranus: 1.0, neptune: 1.2, pluto: 0.9 };
+const LOOK_K = { mercury: 0.8, venus: 0.7, earth: 1.05, mars: 0.85, jupiter: 0.6, saturn: 0.72, uranus: 0.6, neptune: 1.2, pluto: 0.75 };
 const FLOW = { jupiter: [0.012, 0.0005], saturn: [0.009, 0.00035], uranus: [0.005, 0.00015], neptune: [0.008, 0.0003] };
 // הסופה האדומה הגדולה של צדק: מקום במפה (u, v), ועוצמת הזוהר סביבה (0 = כבוי)
 // מקומות על פני כוכב לכת שזוהרים כשאופק מדבר עליהם: מרכז ורדיוס במפה (u, v), וצבע טבעת האור
@@ -42,8 +42,10 @@ const SPOT_OFF = spotU(0, 0, 1, 1, '#000000');
 const SPOTS = {
   jupiter: spotU(0.368, 0.382, 0.024, 0.034, '#ff6b1f'), // הסופה האדומה הגדולה
   mars: spotU(0.127, 0.604, 0.02, 0.035, '#7fe0ff'), // הר הגעש אולימפוס
-  pluto: spotU(0.517, 0.578, 0.05, 0.09, '#ff8cc6'), // הלב
+  pluto: spotU(0.505, 0.61, 0.055, 0.12, '#ff8cc6'), // הלב
 };
+// הירחים של מאדים קטנים מדי להיות כדורים: היחס האמיתי בין הצירים (לכיוון מאדים, לגובה, לכיוון התנועה)
+const MOON_SHAPE = { phobos: [1.17, 0.82, 1.03], deimos: [1.26, 0.82, 0.97] };
 // uRight/uUp/uFwd: הצירים של המצלמה בתוך השמש (במערכת שמסתובבת איתה), כדי שהלהבות וההתפרצויות יהיו מקומות על השמש עצמה
 // ולא "מודבקות" למסך: כשמסובבים את המבט או כשהשמש מסתובבת, הן זזות איתה. uEd: הכיוון של כל התפרצות על השמש
 const sunErupt = { uE: { value: [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()] }, uEd: { value: [new THREE.Vector3(1, 0, 0), new THREE.Vector3(1, 0, 0), new THREE.Vector3(1, 0, 0)] }, uRight: { value: new THREE.Vector3(1, 0, 0) }, uUp: { value: new THREE.Vector3(0, 1, 0) }, uFwd: { value: new THREE.Vector3(0, 0, 1) } };
@@ -202,13 +204,16 @@ for (const p of PLANETS) createBody(p, false);
 const bodyById = Object.fromEntries(bodies.map((b) => [b.data.id, b]));
 const comets = COMETS.map(createComet);
 
-// טקסטורות מפורטות נוצרות ברקע ומחליפות את הגרסה הקטנה, כוכב אחרי כוכב
-// נוגה ופלוטו מחושבים; לשמש ולשאר יש מפות אמיתיות (ואם תמונה לא נטענת – מחשבים גם אותה)
-loadDetailed(['pluto'], applyDetailed);
+// מפות אמיתיות מחליפות את הגרסה הקטנה (ואם תמונה לא נטענת – מחשבים אותה ברקע)
 loadPhotos(applyDetailed, (id) => loadDetailed([id], applyDetailed));
 function applyDetailed(id, map, bump) {
   const mat = bodyById[id]?.mesh.material;
   if (!mat) return;
+  if (mat.userData.hiRes) { // המפה המפורטת הקדימה את הרגילה
+    map.dispose();
+    bump?.dispose();
+    return;
+  }
   if (mat.uniforms) {
     mat.uniforms.map.value.dispose();
     mat.uniforms.map.value = map;
@@ -299,6 +304,7 @@ const LOOK_GLSL = `
     return mix(mix(a, b, f.x), mix(c2, d, f.x), f.y);
   }`;
 const DOT_NL = 'float dotNL = saturate( dot( geometryNormal, directLight.direction ) );';
+const GGX = 'BRDF_GGX( directLight.direction, geometryViewDir, geometryNormal, material )';
 function photoLook(mat, { k = 1, flow = 0, shear = 0, occ = null, bands = 0, haze = 0, spot = null } = {}) {
   const prev = mat.onBeforeCompile, prevKey = mat.customProgramCacheKey;
   // occ: הירח שמטיל צל על כוכב הלכת (ליקוי), אם יש – מקום ורדיוס בעולם
@@ -311,7 +317,9 @@ function photoLook(mat, { k = 1, flow = 0, shear = 0, occ = null, bands = 0, haz
       .replace('#include <project_vertex>', '#include <project_vertex>\nvLookWP = (modelMatrix * vec4(transformed, 1.0)).xyz;');
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>\n${LOOK_GLSL}`)
-      .replace('#include <lights_physical_pars_fragment>', THREE.ShaderChunk.lights_physical_pars_fragment.replace(DOT_NL, 'float dotNL = softNL( dot( geometryNormal, directLight.direction ) );'))
+      .replace('#include <lights_physical_pars_fragment>', THREE.ShaderChunk.lights_physical_pars_fragment.replace(DOT_NL, 'float dotNL = softNL( dot( geometryNormal, directLight.direction ) );')
+        // האור הרך מגיע גם למקומות שבהם נוסחת הברק מחלקת כמעט באפס (בשוליים, מעבר לקו הלילה) – בלי הגבול יש שם נקודות לבנות
+        .replace(GGX, `min( ${GGX}, vec3( 0.2 ) )`))
       .replace('#include <lights_phong_pars_fragment>', THREE.ShaderChunk.lights_phong_pars_fragment.replace(DOT_NL, 'float dotNL = softNL( dot( geometryNormal, directLight.direction ) );'))
       .replace('#include <tonemapping_fragment>', 'gl_FragColor.rgb = lookTone(gl_FragColor.rgb * uExposure * uLookK);\n#include <tonemapping_fragment>')
       // ליקוי: אם ירח נמצא בין הנקודה הזאת לשמש, הוא מסתיר חלק מהאור – צל עגול עם שוליים רכים (חצי צל)
@@ -677,7 +685,10 @@ function atmosphere(radius, color, strength) {
   );
 }
 
-// כדור הארץ: צילומי לוויין, אוקיינוסים מבריקים, הרים בתבליט, ואורות ערים רק בצד של הלילה
+// הצל של העננים על הקרקע: מפת העננים, כמה הם הסתובבו ביחס לקרקע (חלק מסיבוב), והכיוון לשמש במערכת של הכדור
+const cloudShadow = { uCloud: { value: null }, uCloudTurn: { value: 0 }, uSunObj: { value: new THREE.Vector3(1, 0, 0) } };
+
+// כדור הארץ: צילומי לוויין, אוקיינוסים מבריקים, הרים בתבליט, צללים של עננים, ואורות ערים רק בצד של הלילה
 function earthMaterial() {
   const mat = new THREE.MeshPhongMaterial({
     map: imageTexture('textures/planets/earth-2k.jpg'),
@@ -691,8 +702,20 @@ function earthMaterial() {
     emissiveIntensity: 1.3,
   });
   mat.onBeforeCompile = (sh) => {
-    sh.uniforms.uSunView = sunView;
-    sh.fragmentShader = 'uniform vec3 uSunView;\n' + sh.fragmentShader.replace(
+    Object.assign(sh.uniforms, { uSunView: sunView, ...cloudShadow });
+    sh.vertexShader = 'varying vec3 vObjP;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvObjP = position;');
+    sh.fragmentShader = 'uniform vec3 uSunView; uniform sampler2D uCloud; uniform float uCloudTurn; uniform vec3 uSunObj; varying vec3 vObjP;\n' + sh.fragmentShader.replace(
+      '#include <map_fragment>',
+      // מכל נקודה על הקרקע הולכים לכיוון השמש עד לגובה העננים: אם יש שם ענן – הנקודה בצל שלו. ככל שהשמש נמוכה, הצל רחוק יותר מהענן
+      `#include <map_fragment>
+      {
+        vec3 n0 = normalize(vObjP), e0 = normalize(vec3(n0.z, 0.0, -n0.x));
+        float mu = dot(n0, uSunObj);
+        vec3 d = (uSunObj - n0 * mu) * 0.012 / max(mu, 0.15);
+        vec2 off = vec2(dot(d, e0) / (6.2832 * max(length(n0.xz), 0.05)), dot(d, cross(n0, e0)) / 3.1416);
+        diffuseColor.rgb *= 1.0 - 0.6 * texture2D(uCloud, vMapUv + off - vec2(uCloudTurn, 0.0), 0.7).g * smoothstep(0.0, 0.3, mu);
+      }`,
+    ).replace(
       '#include <emissivemap_fragment>',
       // אורות הערים: ליד שולי הכדור הם מטושטשים מעט (שם כל עיר קטנה מפיקסל, ובלי זה הן "מהבהבות"),
       // והם נדלקים בהדרגה בדמדומים, רק בצד של הלילה
@@ -1889,7 +1912,7 @@ function createBody(data, isSun) {
   group.add(tilt);
   scene.add(group);
 
-  const geo = new THREE.SphereGeometry(data.size, 96, 48);
+  const geo = new THREE.SphereGeometry(data.size, 192, 96);
   const mat = isSun
     ? sunMaterial(planetTexture(data.id))
     : data.id === 'earth'
@@ -1901,14 +1924,15 @@ function createBody(data, isSun) {
   let clouds = null;
   if (data.id === 'earth') {
     clouds = new THREE.Mesh(
-      new THREE.SphereGeometry(data.size * 1.012, 96, 48),
+      new THREE.SphereGeometry(data.size * 1.012, 192, 96),
       new THREE.MeshPhongMaterial({ color: '#ffffff', alphaMap: imageTexture('textures/planets/earth-clouds-2k.jpg', false), transparent: true, depthWrite: false, shininess: 2 }),
     );
+    clouds.material.alphaMap.wrapS = THREE.RepeatWrapping; // הצל של העננים זז ביחס לקרקע וחוצה את קצה המפה
     tilt.add(clouds);
   }
   if (ATMOSPHERES[data.id]) group.add(atmoShell(data.size, ...ATMOSPHERES[data.id]));
 
-  const body = { data, group, tilt, mesh, spin: 0, isSun, au: new THREE.Vector3(), clouds };
+  const body = { data, group, tilt, mesh, spin: isSun ? 0 : null, turn: isSun ? null : rotationOf(data.id), isSun, au: new THREE.Vector3(), clouds };
   mesh.userData.body = body;
 
   if (isSun) {
@@ -1959,26 +1983,34 @@ function createBody(data, isSun) {
 
   if (data.moon) {
     body.moon = new THREE.Mesh(
-      new THREE.SphereGeometry(data.moon.size, 32, 16),
+      new THREE.SphereGeometry(data.moon.size, 64, 32),
       photoLook(new THREE.MeshStandardMaterial({ map: moonImage, roughness: 1 }), { k: 0.9 }),
     );
     group.add(body.moon);
   }
 
-  // הירחים החשובים: מקיפים במישור קו המשווה של כוכב הלכת
+  // הירחים החשובים: כל אחד במסלול ובמקום האמיתיים שלו (המרחק מוקטן), ותמיד אותו צד פונה לכוכב הלכת.
+  // עד שמתקרבים ונטענת המפה האמיתית של הירח (loadHiRes) – המפה של הירח שלנו, צבועה
   body.moons = (MOONS[data.id] || []).map((m) => {
-    let mesh = body.moon, pivot = null;
+    let mesh = body.moon, pivot = null, turn = null;
     if (m.render !== false) {
+      turn = rotationOf(m.id);
+      const plane = new THREE.Group();
+      plane.quaternion.copy(turn.quat);
       pivot = new THREE.Group();
-      tilt.add(pivot);
+      plane.add(pivot);
+      group.add(plane);
       mesh = new THREE.Mesh(
-        new THREE.SphereGeometry(m.size, 32, 16),
+        new THREE.SphereGeometry(m.size, 64, 32),
         photoLook(new THREE.MeshStandardMaterial({ map: moonImage, color: m.color, roughness: 1 }), { k: 0.9 }),
       );
+      mesh.material.userData.tint = m.color;
       mesh.position.x = data.size * m.dist;
+      mesh.rotation.y = Math.PI; // קו האורך 0 (מרכז המפה) פונה לכוכב הלכת
+      if (MOON_SHAPE[m.id]) mesh.scale.set(...MOON_SHAPE[m.id]);
       pivot.add(mesh);
     }
-    const entry = { data: m, planet: body, pivot, mesh, angle: Math.random() * Math.PI * 2 };
+    const entry = { data: m, planet: body, pivot, mesh, turn, angle: null };
     mesh.userData.moon = entry;
     entry.label = document.createElement('div');
     entry.label.className = 'label moon-label';
@@ -2260,7 +2292,20 @@ function updateCueEffects(b, dt) {
   return true;
 }
 
+// הזווית הבאה של סיבוב. בדרך כלל – המקום האמיתי לפי התאריך (real); כשהזמן רץ מהר מדי בשביל העין – סיבוב במהירות
+// מוגבלת (cap, רדיאנים לשנייה), וכשהוא מאט או נעצר חוזרים בהדרגה למקום האמיתי. step – כמה הגוף הסתובב באמת מאז הפריים הקודם
+function turnStep(angle, real, step, cap, dt) {
+  if (angle === null) return real;
+  if (Math.abs(step) > cap * dt) return angle + Math.sign(step) * cap * dt;
+  const off = THREE.MathUtils.euclideanModulo(real - angle + Math.PI, Math.PI * 2) - Math.PI;
+  return angle + off * Math.min(1, dt * 1.5) + step * (1 - Math.min(1, dt * 1.5));
+}
+
+const spinQuat = new THREE.Quaternion();
+let lastSimDays = simDays;
 function updateBodies(dt) {
+  const days = simDays - lastSimDays;
+  lastSimDays = simDays;
   for (const b of bodies) {
     const d = b.data;
     if (!b.isSun) {
@@ -2271,23 +2316,27 @@ function updateBodies(dt) {
     b.group.scale.setScalar(1 + ((b.isSun ? REAL_SIZE.sun : REAL_SIZE.planet) - 1) * scaleMix);
     // בזמן שמדברים על מקום מסוים בכוכב (למשל הסופה בצדק), הוא לא מסתובב כרגיל אלא נעצר כשהמקום פונה אלינו
     const held = !b.isSun && updateCueEffects(b, dt);
-    if (timeRuns() && !held) {
-      const omega = ((2 * Math.PI) / d.rotation) * simSpeed();
-      b.spin += Math.sign(omega) * Math.min(Math.abs(omega), MAX_SPIN) * dt;
-    }
+    if (b.isSun) b.spin += Math.min(((2 * Math.PI) / d.rotation) * Math.abs(days), MAX_SPIN * dt);
+    else if (!held && !cueOn(b, 'spin')) b.spin = turnStep(b.spin, b.turn.angle(simDays), b.turn.rate * days, MAX_SPIN, dt);
     b.mesh.rotation.y = b.spin;
-    if (b.clouds) b.clouds.rotation.y = b.spin * 1.02 + simDays * 0.01;
+    if (b.clouds) {
+      // העננים נסחפים לאט ביחס לקרקע, והצל שלהם נופל עליה
+      const drift = (simDays * 0.02) % (Math.PI * 2);
+      b.clouds.rotation.y = b.spin + drift;
+      cloudShadow.uCloud.value = b.clouds.material.alphaMap;
+      cloudShadow.uCloudTurn.value = drift / (Math.PI * 2);
+      cloudShadow.uSunObj.value.copy(b.group.position).negate().normalize()
+        .applyQuaternion(spinQuat.copy(b.tilt.quaternion).invert()).applyAxisAngle(UP, -b.spin);
+    }
     if (b.moon) {
       // הירח במיקום האמיתי שלו סביב כדור הארץ (המרחק מוגדל), ותמיד אותו צד פונה אלינו
       moonDirection(simDays, b.moon.position).multiplyScalar(d.moon.distance);
       b.moon.lookAt(b.group.position);
+      b.moon.rotateY(-Math.PI / 2); // lookAt מפנה אלינו את קו האורך 90−, ומרכז המפה הוא הצד שרואים מכדור הארץ
     }
     for (const m of b.moons) {
       if (!m.pivot) continue;
-      if (timeRuns()) {
-        const omega = ((2 * Math.PI) / m.data.period) * simSpeed();
-        m.angle += Math.sign(omega) * Math.min(Math.abs(omega), 2.5) * dt;
-      }
+      m.angle = turnStep(m.angle, m.turn.angle(simDays) + Math.PI, m.turn.rate * days, 2.5, dt);
       m.pivot.rotation.y = m.angle;
     }
   }
@@ -3059,6 +3108,7 @@ function adaptQuality(rawDt) {
   const fps = quality.n / quality.t;
   quality.t = quality.n = 0;
   if (document.hidden) return;
+  if (fps > 40) loadMaxRes();
   let s = quality.scale;
   if (fps < 40) s = Math.max(0.6, s - 0.1);
   else if (fps > 56) s = Math.min(1, s + 0.05);
@@ -3071,35 +3121,67 @@ function adaptQuality(rawDt) {
   composer.setSize(window.innerWidth, window.innerHeight);
 }
 
-// כשמתקרבים לכוכב לכת, מחליפים את המפה בגרסה המפורטת – במחשב ובטלפון.
-// בטלפון נשארת רק מפה מפורטת אחת בכל רגע: כשעוברים לכוכב אחר, הקודם חוזר לגרסה הרגילה (כדי לא למלא את הזיכרון)
-const hiResLoaded = new Map();
+// כשמתקרבים לכוכב לכת, מחליפים את המפות שלו ושל הירחים שלו בגרסאות המפורטות (HI_RES) – במחשב ובטלפון.
+// בטלפון נשארות רק המפות של כוכב אחד בכל רגע: כשעוברים לכוכב אחר, הקודם חוזר לגרסה הרגילה (כדי לא למלא את הזיכרון)
+const hiResLoaded = new Map(); // לכל כוכב – פעולות שמחזירות את המפות הרגילות
 const keepAllHiRes = !(window.innerWidth <= 720 || touchDevice);
+function swapMaps(mat, files) {
+  const get = (k) => (mat.uniforms ? mat.uniforms[k].value : mat[k]);
+  const set = (k, v) => (mat.uniforms ? (mat.uniforms[k].value = v) : (mat[k] = v));
+  const keys = Object.keys(files), before = {};
+  let loaded = null, cancelled = false, wasHiRes = false;
+  Promise.all(keys.map((k) => loadTexture(files[k], k === 'map' || k === 'emissiveMap'))).then((tex) => {
+    if (cancelled) return tex.forEach((t) => t.dispose()); // כבר עברנו לכוכב אחר
+    loaded = tex;
+    keys.forEach((k, i) => {
+      before[k] = get(k);
+      set(k, tex[i]);
+    });
+    if (mat.userData.tint) mat.color.set('#ffffff');
+    wasHiRes = mat.userData.hiRes;
+    if (files.map) mat.userData.hiRes = true;
+    mat.needsUpdate = true;
+  }).catch(() => {}); // לא נטען: נשארים עם המפה הרגילה
+  return () => {
+    cancelled = true;
+    if (!loaded) return;
+    for (const k of keys) set(k, before[k]);
+    if (mat.userData.tint) mat.color.set(mat.userData.tint);
+    mat.userData.hiRes = wasHiRes;
+    mat.needsUpdate = true;
+    loaded.forEach((t) => t.dispose());
+  };
+}
+
 function loadHiRes(body) {
   const id = body?.data?.id;
-  const mat = body?.mesh?.material;
-  if (!id || !mat || hiResLoaded.has(id)) return;
-  const paths = id === 'earth' ? ['textures/planets/earth-4k.jpg', 'textures/planets/earth-night-4k.jpg'] : [hiResPath(id)];
-  if (!paths[0]) return;
-  if (!keepAllHiRes) {
-    for (const [oldId, old] of hiResLoaded) {
-      old.restore();
-      hiResLoaded.delete(oldId);
-    }
+  if (maxRes && maxRes.id !== id) {
+    maxRes.undo();
+    maxRes = null;
   }
-  const base = { map: mat.map, emissiveMap: mat.emissiveMap };
-  const entry = { textures: [], restore() {
-    mat.map = base.map;
-    if (id === 'earth') mat.emissiveMap = base.emissiveMap;
-    for (const t of this.textures) t.dispose();
-  } };
-  hiResLoaded.set(id, entry);
-  Promise.all(paths.map((p) => loadTexture(p, true))).then((tex) => {
-    if (hiResLoaded.get(id) !== entry) return tex.forEach((t) => t.dispose()); // כבר עברנו לכוכב אחר
-    entry.textures = tex;
-    mat.map = tex[0];
-    if (id === 'earth') mat.emissiveMap = tex[1];
-  }).catch(() => hiResLoaded.delete(id));
+  if ((!HI_RES[id] && !body?.moons?.length) || hiResLoaded.has(id)) return;
+  if (!keepAllHiRes) {
+    for (const undo of hiResLoaded.values()) undo.forEach((f) => f());
+    hiResLoaded.clear();
+  }
+  const undo = [];
+  hiResLoaded.set(id, undo);
+  const add = (mesh, res) => mesh && res && undo.push(swapMaps(mesh.material, { ...res.near, ...(keepAllHiRes ? res.desktop : null) }));
+  add(body.mesh, HI_RES[id]);
+  add(body.clouds, HI_RES.clouds);
+  add(body.moon, HI_RES.moon);
+  for (const m of body.moons) if (m.pivot) add(m.mesh, { near: { map: moonMap(m.data.id) } });
+}
+
+// מפה של 8K (רק במחשב): נטענת כשהכדור כל כך גדול על המסך שרואים את הפיקסלים של ה־4K, ורק אם התצוגה חלקה.
+// היא תופסת הרבה זיכרון, ולכן יש רק אחת בכל רגע
+let maxRes = null;
+function loadMaxRes() {
+  const b = followBody, files = HI_RES[b?.data?.id]?.max;
+  if (!keepAllHiRes || !files || maxRes || tween || !b.mesh.material.userData.hiRes) return;
+  if (renderer.capabilities.maxTextureSize < 8192 || navigator.deviceMemory < 8) return;
+  const radiusPx = (sizeOf(b) / camera.position.distanceTo(b.group.position) / Math.tan((camera.fov / 2) * DEG)) * (renderer.domElement.height / 2);
+  if (radiusPx > 500) maxRes = { id: b.data.id, undo: swapMaps(b.mesh.material, files) };
 }
 
 function showBody(body) {
